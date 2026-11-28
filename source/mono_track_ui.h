@@ -46,6 +46,8 @@ void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what);   /* one u
 void mt_ui_change_begin(const clap_plugin_t *p);   /* the edits until mt_ui_change_end are one undo step */
 void mt_ui_change_end(const clap_plugin_t *p);
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
+bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
+bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */
 void mt_ui_set_length(const clap_plugin_t *p, int length);   /* fills pages it reaches, as the unit does */
 int mt_ui_bipolar(const clap_plugin_t *p, int id);
 int mt_ui_unused(const clap_plugin_t *p, int id);

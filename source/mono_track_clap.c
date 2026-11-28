@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.8.5", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.8.6", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -1250,6 +1250,16 @@ void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what) {
    if (u && s->undo_long) snprintf(s->undo_name, sizeof s->undo_name, "%s", what);   /* named when it ends */
    else if (u) u->change_made(s->host, what, NULL, 0, false);
    else mark_dirty(s);
+}
+/* Bitwig's request_hide closes the window but leaves the device's window button lit (6.1, 2026-11-28). */
+bool mt_ui_close_by_window(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   return s->host->name && strstr(s->host->name, "Bitwig");
+}
+bool mt_ui_close(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   const clap_host_gui_t *hg = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_GUI) : NULL;
+   return hg && hg->request_hide && hg->request_hide(s->host);
 }
 void mt_ui_resized(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;

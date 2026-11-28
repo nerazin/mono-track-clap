@@ -93,8 +93,10 @@ Presets hold no size, where the host says that it is loading one, and undo does 
 
 The editor runs in the host's process, so it never lets an error out of its drawing: an exception
 there would close the host with every plug-in in it. A text it cannot draw (the system returned no font
-or colour) is skipped for that redraw. Both cases are written to `~/Library/Logs/Mono Track.log`,
-at most 200 lines per process. Before 0.8.1, a missing font closed Bitwig's plug-in host.
+or colour) is skipped, and the editor is drawn again 0.1 s later. Both cases are written to `~/Library/Logs/Mono Track.log`,
+at most 200 lines per process. Before 0.8.1, a missing font closed Bitwig's plug-in host. Under heavy load macOS now and
+then returns no font for a few milliseconds, so since 0.8.6 the editor asks for each font once and keeps it; until then a
+skipped text could stay blank.
 
 Each edit of the pattern (a trig, a lock, CLR LOCKS, PST, SPEED, LEN) is a named step in the
 host's undo list (CLAP's `clap.undo/4`, with a state snapshot), and a drag or a scroll is one step.
@@ -136,13 +138,14 @@ filter envelope and the LFOs, and ends locks.
 |---|---|
 | Click a trig | Toggle it |
 | Press and hold it | See its locks without changing it |
-| Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release. Closing the window releases all of them. |
+| Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release, or press Esc to release all of them. Closing the window releases them too. |
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
 | Click a knob while holding | Lock it at its value, or remove its lock |
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS** | Remove all locks from the held steps |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
-| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus; off, all keys stay with the host. |
+| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus; off, every key but Esc stays with the host. |
+| **Esc** | Close the SETUP window if one is open, else release every latched trig, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
 TRK tabs. Each opens a small window over the LFO page with two rows of **PAGE**,
@@ -420,7 +423,7 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The FX plug-ins, the 64-step pattern, the VEL and KEY SETUP windows, typed
-  values, KEYBOARD CAPTURE on by default, the saved and default window sizes and the machine titles have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles and Esc have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -462,7 +465,8 @@ round trip; and the effects: their ports, defaults and latency, that each passes
 with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMOD's
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
-size (in a temporary home folder), and opens every machine's editor. All three also pass
+size (in a temporary home folder), presses Esc through the application's event path, and
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

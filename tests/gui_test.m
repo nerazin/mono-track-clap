@@ -33,7 +33,12 @@
  *    makes new instances and old states open at it, and a bad settings file is the design size
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
- *  - with no font, or an exception while drawing, the editor draws on and logs it
+ *  - Esc drops a value being typed, else closes a setup window, else lets go of every latched
+ *    trig, else asks the host to close the editor, with KEYBOARD CAPTURE on or off; not a repeat, not with a modifier, not another
+ *    window's, not while hidden; the host may hide or destroy the editor inside its answer; in
+ *    Bitwig it presses the window's close button instead, where the window has one
+ *  - with no font, or an exception while drawing, the editor draws on and logs it; a text left out is
+ *    drawn again soon after, and a font once had is never asked for again
  *  - a trig is one named step in the host's undo, a lock drag one step, and no change stays open */
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
@@ -72,13 +77,44 @@ static const clap_host_undo_t host_undo = {u_begin, u_cancel, u_made, u_redo, u_
 static int dirties;
 static void h_dirty(const clap_host_t *h) { (void)h; ++dirties; }
 static const clap_host_state_t host_state = {h_dirty};
+/* the host's request_hide: refuses, accepts, or hides or destroys the editor before it returns */
+static const clap_plugin_t *P;
+static int hides, hideMode;
+static void h_hints(const clap_host_t *h) { (void)h; }
+static bool h_resize(const clap_host_t *h, uint32_t w, uint32_t k) { (void)h; (void)w; (void)k; return false; }
+static bool h_show(const clap_host_t *h) { (void)h; return false; }
+static bool h_hide(const clap_host_t *h) {
+   (void)h;
+   ++hides;
+   const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+   if (hideMode == 2) g->hide(P);
+   if (hideMode == 3) g->destroy(P);
+   return hideMode != 0;
+}
+static void h_closed(const clap_host_t *h, bool d) { (void)h; (void)d; }
+static const clap_host_gui_t host_gui = {h_hints, h_resize, h_show, h_hide, h_closed};
 static const void *host_ext(const clap_host_t *h, const char *id) {
    (void)h;
    return !strcmp(id, CLAP_EXT_PARAMS) ? (const void *)&host_params : !strcmp(id, CLAP_EXT_UNDO) ? (const void *)&host_undo
-        : !strcmp(id, CLAP_EXT_STATE) ? (const void *)&host_state : NULL;
+        : !strcmp(id, CLAP_EXT_STATE) ? (const void *)&host_state : !strcmp(id, CLAP_EXT_GUI) ? (const void *)&host_gui : NULL;
 }
 static void host_cb(const clap_host_t *h) { (void)h; }
 static const clap_host_t host = {CLAP_VERSION_INIT, NULL, "test", "", "", "1", host_ext, host_cb, host_cb, host_cb};
+
+static const clap_host_t bitwig = {CLAP_VERSION_INIT, NULL, "Bitwig Studio", "", "", "6.1", host_ext, host_cb, host_cb, host_cb};
+/* Bitwig's window closes later, as its delegate tells the rest of Bitwig */
+@interface CloseCounter : NSObject <NSWindowDelegate>
+@property int asked;
+@property BOOL destroy;
+@end
+@implementation CloseCounter
+- (BOOL)windowShouldClose:(NSWindow *)w {
+   (void)w;
+   ++_asked;
+   if (_destroy) ((const clap_plugin_gui_t *)P->get_extension(P, CLAP_EXT_GUI))->destroy(P);
+   return NO;
+}
+@end
 
 static bool out_push(const clap_output_events_t *o, const clap_event_header_t *e) {
    (void)o;
@@ -96,7 +132,6 @@ typedef struct { uint8_t d[STATE + 16]; uint64_t n, pos; } Buf;
 static int64_t w(const clap_ostream_t *s, const void *p, uint64_t n) { Buf *b = s->ctx; memcpy(b->d + b->n, p, n); b->n += n; return (int64_t)n; }
 static int64_t r(const clap_istream_t *s, void *p, uint64_t n) { Buf *b = s->ctx; if (n > b->n - b->pos) n = b->n - b->pos; memcpy(p, b->d + b->pos, n); b->pos += n; return (int64_t)n; }
 
-static const clap_plugin_t *P;
 static const clap_plugin_params_t *PA;
 static NSWindow *W;
 static NSView *V;
@@ -245,6 +280,7 @@ static void scroll(CGFloat x, CGFloat y, int dy, int phase, int momentum, BOOL t
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventIsContinuous, trackpad);
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventScrollPhase, phase);
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventMomentumPhase, momentum);
+   CGEventSetFlags(ev, 0);       /* else it carries the modifiers held on the keyboard right now */
    const NSPoint w = at(x, y);   /* an event with no window reports screen points as its window location */
    CGEventSetLocation(ev, CGPointMake(w.x, NSScreen.screens[0].frame.size.height - w.y));
    [V scrollWheel:[NSEvent eventWithCGEvent:ev]];
@@ -340,28 +376,54 @@ int main(int argc, char **argv) {
    V = W.contentView.subviews.firstObject;
    CHECK(V, "the editor view");
    CHECK(W.firstResponder == V, "the editor opens with the keys");
-   shot(dir, "1_default");
-
-   /* no font (it closed Bitwig's plug-in host on 2026-11-27) skips the text, and an exception
-      stays inside drawing; both go to $HOME/Library/Logs/Mono Track.log */
+   /* no font (it closed Bitwig's plug-in host on 2026-11-27) skips the text until a redraw soon after,
+      and an exception stays inside drawing; both go to $HOME/Library/Logs/Mono Track.log */
    {
       Method m = class_getClassMethod(NSFont.class, @selector(monospacedSystemFontOfSize:weight:));
       IMP font = method_getImplementation(m);
+      IMP none = imp_implementationWithBlock(^NSFont *(id c, CGFloat s, NSFontWeight w) { (void)c, (void)s, (void)w; return nil; });
       NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:V.bounds];
-      method_setImplementation(m, imp_implementationWithBlock(^NSFont *(id c, CGFloat s, NSFontWeight w) { (void)c, (void)s, (void)w; return nil; }));
-      [V cacheDisplayInRect:V.bounds toBitmapImageRep:rep];
+      const NSRect syn = NSMakeRect(16, 12, 228, 254);
+      __block int redraws = 0;
+      void (*real)(id, SEL, BOOL) = (void *)[NSView instanceMethodForSelector:@selector(setNeedsDisplay:)];
+      IMP counted = imp_implementationWithBlock(^(id v, BOOL on) { redraws += on; real(v, @selector(setNeedsDisplay:), on); });
+      CHECK(class_addMethod(V.class, @selector(setNeedsDisplay:), counted, "v@:c"), "setNeedsDisplay:");
+      int (^ticked)(void) = ^int(void) { redraws = 0; [V performSelector:NSSelectorFromString(@"tick:") withObject:nil]; return redraws; };
       method_setImplementation(m, imp_implementationWithBlock(^NSFont *(id c, CGFloat s, NSFontWeight w) {
          (void)c, (void)s, (void)w;
          [NSException raise:@"TestFont" format:@"thrown by gui_test"];
          return nil;
       }));
       [V cacheDisplayInRect:V.bounds toBitmapImageRep:rep];
+      method_setImplementation(m, none);
+      const uint64_t blank = rectHash(syn);
+      CHECK(!brightIn(NSMakeRect(110, 17, 74, 22)), "a title with no font");   /* right of its icon */
+      CHECK(!ticked(), "redrawn at once");
+      usleep(150000);
+      CHECK(ticked() == 1, "a text left out is not redrawn");
+      CHECK(!ticked(), "redrawn twice for one drawing");
+      NSCountedSet *asked = [NSCountedSet new];
+      method_setImplementation(m, imp_implementationWithBlock(^NSFont *(id c, CGFloat s, NSFontWeight w) {
+         [asked addObject:[NSString stringWithFormat:@"%g/%.2f", s, w]];
+         return ((NSFont *(*)(id, SEL, CGFloat, NSFontWeight))font)(c, @selector(monospacedSystemFontOfSize:weight:), s, w);
+      }));
+      const uint64_t whole = rectHash(syn);
+      usleep(150000);
+      ticked();
+      for (NSString *k in @[@"9/0.00", @"10/0.00", @"10/0.23", @"15/0.30"])   /* apart by size and by weight */
+         CHECK([asked countForObject:k] == 1, "font %s asked for %lu times", k.UTF8String, (unsigned long)[asked countForObject:k]);
+      method_setImplementation(m, none);   /* the fonts are kept: what was drawn once draws without asking again */
+      CHECK(whole != blank && brightIn(NSMakeRect(110, 17, 74, 22)) > 100 && rectHash(syn) == whole, "the fonts are not kept");
+      usleep(150000);
+      CHECK(!ticked(), "redrawn with no text missing");
       method_setImplementation(m, font);
+      method_setImplementation(class_getInstanceMethod(V.class, @selector(setNeedsDisplay:)), (IMP)real);
       NSString *log = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s/Library/Logs/Mono Track.log", getenv("HOME")]
                                                 encoding:NSUTF8StringEncoding error:nil];
       CHECK([log containsString:@"drawText \"MIDI TRIGS\" skipped: font 0x0"] && [log containsString:@"drawRect: TestFont: thrown by gui_test"],
             "the log: %s", log.UTF8String);
    }
+   shot(dir, "1_default");
 
    /* a press on an LFO tab slides across the tabs; leaving them keeps the last */
    mouse(NSEventTypeLeftMouseDown, 976 + 30, 30, 0, 1);
@@ -1320,6 +1382,177 @@ int main(int argc, char **argv) {
          [W close];
          P->destroy(P);
       }
+   }
+
+   /* Esc, through the application as AppKit sends it */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.ens");
+      CHECK(P && P->init(P), "create ENS");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "ENS gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      NSWindow *other = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -5000, 200, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      other.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "ENS parent/show");
+      V = W.contentView.subviews.firstObject;
+      void (^press)(NSWindow *, unsigned short, NSEventModifierFlags, BOOL) = ^(NSWindow *win, unsigned short code, NSEventModifierFlags mods, BOOL repeat) {
+         [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods timestamp:0 windowNumber:win.windowNumber context:nil
+                                         characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:repeat keyCode:code]];
+         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+      };
+      void (^esc)(void) = ^{ press(W, 53, 0, NO); };
+      NSEvent *const e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                        characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+      int (^setup)(void) = ^int { return [[V valueForKey:@"_setup"] intValue]; };
+      hideMode = 1;
+      esc();
+      CHECK(hides == 1, "Esc: %d requests", hides);
+      press(W, 53, 0, YES);
+      press(W, 53, NSEventModifierFlagShift, NO);
+      press(W, 53, NSEventModifierFlagCommand, NO);
+      press(W, 49, 0, NO);
+      press(other, 53, 0, NO);
+      CHECK(hides == 1, "a repeat, Shift, Cmd, Space or another window's Esc closes: %d", hides);
+      /* with KEYBOARD CAPTURE off too */
+      click(1288, 12 + 53 * 6 + 22);
+      CHECK(W.firstResponder != V, "capture off");
+      esc();
+      CHECK(hides == 2, "Esc with capture off");
+      /* a setup window first, then the editor */
+      click(1288, 12 + 53 + 29);
+      CHECK(setup() == 0, "VEL SETUP");
+      esc();
+      CHECK(setup() == -1 && hides == 2, "Esc on a setup window: setup %d, %d requests", setup(), hides);
+      click(1288, 12 + 53 * 2 + 29);
+      press(W, 53, 0, YES);
+      CHECK(setup() == 1 && hides == 2, "a repeat closed the setup window");
+      esc();
+      esc();
+      CHECK(setup() == -1 && hides == 3, "the second Esc");
+      /* every latched trig is let go before the editor closes, after a setup window and a typed value */
+      unsigned (^latched)(void) = ^unsigned { return [[V valueForKey:@"_heldLatch"] unsignedIntValue]; };
+      const uint64_t before = trigs();
+      right(padx(3), PADY);
+      right(padx(5), PADY);
+      CHECK(latched() == 0x28, "two latched: %x", latched());
+      press(W, 53, 0, YES);
+      press(W, 53, NSEventModifierFlagShift, NO);
+      press(other, 53, 0, NO);
+      CHECK(latched() == 0x28, "a repeat, Shift or another window's Esc let go: %x", latched());
+      click(1288, 12 + 53 + 29);
+      esc();
+      CHECK(setup() == -1 && latched() == 0x28 && hides == 3, "the setup window goes first: %x", latched());
+      dbl(kx(0, 6), ky(6) + 37);
+      CHECK(V.subviews.count == 1, "a lock's field");
+      esc();
+      [W.firstResponder keyDown:e];
+      CHECK(!V.subviews.count && latched() == 0x28 && hides == 3, "Esc in a field let go: %x", latched());
+      esc();
+      CHECK(!latched() && hides == 3 && trigs() == before, "Esc on latched trigs: %x, %d requests", latched(), hides);
+      pump();
+      CHECK(!amber(NSMakeRect(16, 12, 228, 30)), "a step still shows as held");
+      right(padx(3), PADY);
+      CHECK(![V performSelector:NSSelectorFromString(@"escape:") withObject:e] && !latched(), "the Esc that let go is passed on");
+      /* a lock being dragged ends there: the rest of the drag moves neither the lock nor the kit value */
+      right(padx(3), PADY);
+      const double tune = val(P_SYN + 7);
+      const int steps = undoSteps;
+      mouse(NSEventTypeLeftMouseDown, kx(0, 7), ky(7), 0, 1);
+      mouse(NSEventTypeLeftMouseDragged, kx(0, 7), ky(7) - 20, 0, 1);
+      const int lock = lockv(3, P_SYN + 7);
+      CHECK(lock >= 0 && undoOpen == 1, "a lock drag: %d", lock);
+      esc();
+      mouse(NSEventTypeLeftMouseDragged, kx(0, 7), ky(7) - 60, 0, 1);
+      CHECK(!undoOpen && undoSteps == steps + 1, "the drag's undo step: %d open, %d steps", undoOpen, undoSteps - steps);
+      mouse(NSEventTypeLeftMouseUp, kx(0, 7), ky(7) - 60, 0, 1);
+      pump();
+      CHECK(!latched() && lockv(3, P_SYN + 7) == lock && val(P_SYN + 7) == tune && hides == 3, "Esc in a lock drag: lock %d, value %g", lockv(3, P_SYN + 7), val(P_SYN + 7));
+      /* a value being typed first, even over a setup window */
+      click(1288, 12 + 53 + 29);
+      const double add = val(P_ASSIGN + 2);
+      dbl(1214 - 178 + 8 + 54 * 2 + 27, 34 + 30 + 87);
+      CHECK(V.subviews.count == 1, "a field");
+      [((NSTextField *)V.subviews.firstObject).currentEditor insertText:@"20"];
+      esc();
+      CHECK(V.subviews.count == 1 && setup() == 0 && hides == 3, "the field's Esc was taken");
+      [W.firstResponder keyDown:e];   /* a background app has no key window, so AppKit stops there */
+      CHECK(!V.subviews.count && val(P_ASSIGN + 2) == add && setup() == 0 && hides == 3, "Esc in a field: %lu fields, setup %d, %d requests", (unsigned long)V.subviews.count, setup(), hides);
+      esc();
+      CHECK(setup() == -1 && hides == 3, "Esc after the field");
+      /* the host refuses: it gets the key; hidden: no Esc is taken */
+      hideMode = 0;
+      CHECK([V performSelector:NSSelectorFromString(@"escape:") withObject:e] == e && hides == 4, "a refused Esc is not passed on");
+      hideMode = 1;
+      CHECK(![V performSelector:NSSelectorFromString(@"escape:") withObject:e] && hides == 5, "an accepted Esc is passed on");
+      g->hide(P);
+      esc();
+      CHECK(hides == 5, "Esc while hidden");
+      g->show(P);
+      esc();
+      CHECK(hides == 6, "Esc after showing again");
+      /* a host that hides, then one that destroys, before request_hide returns */
+      hideMode = 2;
+      esc();
+      esc();
+      CHECK(hides == 7 && V.hidden, "hidden inside the request");
+      g->show(P);
+      esc();
+      CHECK(hides == 8 && V.hidden, "hidden again");
+      g->destroy(P);
+      V = nil;
+      hideMode = 3;
+      __weak NSView *gone = nil;
+      @autoreleasepool {   /* a fresh editor, so nothing of this test still holds it */
+         CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "a fresh editor");
+         gone = W.contentView.subviews.firstObject;
+         esc();
+      }
+      CHECK(hides == 9 && !gone && !W.contentView.subviews.count, "destroyed inside the request: %d requests, %s, %lu subviews", hides, gone ? "alive" : "gone", (unsigned long)W.contentView.subviews.count);
+      esc();
+      CHECK(hides == 9, "Esc after the editor is gone");
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "reopen");
+      /* another host is asked, even when its window could be closed */
+      CloseCounter *counter = [CloseCounter new];
+      W.delegate = counter;
+      W.styleMask |= NSWindowStyleMaskClosable;
+      hideMode = 1;
+      esc();
+      CHECK(hides == 10 && !counter.asked, "another host's window: %d requests, asked %d", hides, counter.asked);
+      W.styleMask &= ~NSWindowStyleMaskClosable;
+      g->destroy(P);
+      P->destroy(P);
+
+      /* in Bitwig: the window's own close button, if it has one */
+      P = f->create_plugin(f, &bitwig, "works.reconstruction.monotrack.chorus");
+      CHECK(P && P->init(P), "create CHORUS in Bitwig");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      hides = 0;
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "CHORUS gui");
+      esc();
+      CHECK(hides == 1 && !counter.asked, "no close button: %d requests, asked %d", hides, counter.asked);
+      W.styleMask |= NSWindowStyleMaskClosable;
+      V = W.contentView.subviews.firstObject;
+      click(1288, 12 + 53 + 29);
+      esc();
+      CHECK([[V valueForKey:@"_setup"] intValue] == -1 && !counter.asked, "Esc on a setup window in Bitwig");
+      press(W, 53, 0, YES);
+      CHECK(!counter.asked, "a repeat in Bitwig");
+      esc();
+      CHECK(hides == 1 && counter.asked == 1, "the close button: %d requests, asked %d", hides, counter.asked);
+      V = nil;
+      counter.destroy = YES;
+      esc();
+      CHECK(hides == 1 && counter.asked == 2 && !W.contentView.subviews.count, "destroyed by the close button");
+      esc();
+      CHECK(hides == 1 && counter.asked == 2, "Esc after that");
+      W.delegate = nil;
+      [W close];
+      [other close];
+      P->destroy(P);
    }
    entry->deinit();
    CHECK(!undoOpen && undoSteps > 0, "an undo change left open (%d steps)", undoSteps);

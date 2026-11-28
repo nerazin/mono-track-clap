@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_8_5
+#define MTEditorView MonoTrackEditorView_0_8_6
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -48,6 +48,7 @@ static const double kScrollPause = 0.25;  /* a wheel idle this long has finished
 static const double kScrollSpan = 1000;   /* points of scroll that sweep a whole range (400 before 0.5.1) */
 static const double kPressFlash = 0.15;   /* seconds CPY or PST stays lit after a click */
 static const double kResizePause = 0.5;   /* seconds after which a resize has settled */
+static const double kRedrawPause = 0.1;   /* seconds until a text left out is tried again */
 
 static NSColor *C(unsigned rgb, double a) {
    return [NSColor colorWithSRGBRed:(rgb >> 16 & 255) / 255.0 green:(rgb >> 8 & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:a];
@@ -98,10 +99,22 @@ static BOOL saveDefaultWidth(uint32_t w) {
    return YES;
 }
 
+/* Each font is asked for once and kept: asked for at every drawing, macOS returned none about once in
+ * half a million calls, for a few ms (gui_test, eight at a time). */
+static NSFont *mono(CGFloat size, NSFontWeight w) {
+   static NSMutableDictionary<NSNumber *, NSFont *> *kept;
+   if (!kept) kept = [NSMutableDictionary new];
+   NSNumber *key = @(size * 100 + w);   /* a weight is within +-1 */
+   NSFont *f = kept[key];
+   if (!f && (f = [NSFont monospacedSystemFontOfSize:size weight:w])) kept[key] = f;
+   return f;
+}
+static BOOL textMissed;   /* the drawing in progress left a text out */
 static void drawText(const char *s, NSRect r, CGFloat size, NSFontWeight w, NSColor *color, NSTextAlignment align) {
-   NSFont *font = [NSFont monospacedSystemFontOfSize:size weight:w];
+   NSFont *font = mono(size, w);
    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
    if (!font || !color || !p) {   /* a nil in the literal below throws, and AppKit then kills the host (2026-11-27) */
+      textMissed = YES;
       static time_t said;   /* one line a second: a failing redraw skips every text */
       if (time(NULL) != said) {
          said = time(NULL);
@@ -246,7 +259,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    double _scrollValue;
    NSTimeInterval _scrollUntil;
    NSTimeInterval _resizedAt;   /* when the host last resized it, until the size has settled; else 0 */
-   id _refresh;
+   NSTimeInterval _redrawAt;    /* when to draw again, after a drawing that left a text out; else 0 */
+   id _refresh, _escape;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -383,11 +397,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 
 - (void)drawRect:(NSRect)dirty {
    (void)dirty;
+   textMissed = NO;
    @try {
       [self drawAll];
    } @catch (NSException *e) {   /* thrown out of drawRect:, it ends the host process and every plug-in in it */
       logLine([NSString stringWithFormat:@"drawRect: %@: %@\n%@", e.name, e.reason, e.callStackSymbols]);
    }
+   if (textMissed) _redrawAt = CACurrentMediaTime() + kRedrawPause;
 }
 - (void)drawAll {
    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
@@ -576,7 +592,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (NSRect)valueBox:(const Ctl *)c {
    static CGFloat cw;   /* the monospaced font's advance */
    if (!cw) {
-      NSFont *font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
+      NSFont *font = mono(10, NSFontWeightRegular);
       if (font) cw = [@"0" sizeWithAttributes:@{NSFontAttributeName: font}].width;
    }
    char t[CLAP_NAME_SIZE];
@@ -631,7 +647,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const CGFloat w = fmax(box.size.width + 8, c->kind == C_KNOB ? c->r.size.width : 64);
    NSTextField *f = [NSTextField textFieldWithString:[NSString stringWithUTF8String:t]];
    f.frame = NSMakeRect(c->kind == C_KNOB ? NSMidX(box) - w / 2 : NSMaxX(box) - w, box.origin.y, w, 17);
-   f.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
+   f.font = mono(10, NSFontWeightRegular);
    f.alignment = c->kind == C_KNOB ? NSTextAlignmentCenter : NSTextAlignmentRight;
    f.bezeled = f.bordered = NO;
    f.drawsBackground = YES;
@@ -1038,6 +1054,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    (void)sender;
    if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil) [self endScroll];
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
+   if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
    [self checkHolds];
    if (_page > [self lastPage]) [self showPage:0];   /* the pattern got shorter: back to the first page, as the unit goes */
    for (int t = 0; t < UI_STEPS; ++t) {
@@ -1054,6 +1071,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)startRefresh {
    if (_refresh || !self.window) return;
    for (int t = 0; t < UI_STEPS; ++t) _noteSeen[t] = atomic_load_explicit(&_ui->notes[t], memory_order_relaxed);   /* notes played while closed are old news */
+   __weak MTEditorView *weak = self;
+   _escape = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+      MTEditorView *view = weak;   /* strong until this returns: the host may destroy the editor inside its answer */
+      return view ? [view escape:e] : e;
+   }];
    if (@available(macOS 14.0, *)) {
       CADisplayLink *link = [self displayLinkWithTarget:self selector:@selector(tick:)];
       link.preferredFrameRateRange = CAFrameRateRangeMake(30, 120, 120);
@@ -1068,6 +1090,21 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)stopRefresh {
    [_refresh invalidate];   /* both retain their target and would keep ticking */
    _refresh = nil;
+   if (_escape) [NSEvent removeMonitor:_escape];
+   _escape = nil;
+}
+/* Esc closes a setup window, else lets go of latched trigs, else closes the editor. A monitor sees it whatever has the window's keys,
+ * so it works with KEYBOARD CAPTURE off; every other key, and Esc in a text field, passes by. */
+- (NSEvent *)escape:(NSEvent *)e {
+   const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
+   if (e.keyCode != 53 || e.modifierFlags & mods || !self.window || e.window != self.window) return e;
+   if (_field || [self.window.firstResponder isKindOfClass:NSText.class]) return e;
+   if (e.isARepeat) return nil;   /* one press does one thing */
+   if (_setup >= 0) { [self showSetup:-1]; return nil; }
+   if (_heldLatch) { _heldLatch = 0; return nil; }
+   NSWindow *w = self.window;   /* touch nothing of self after closing: the host may destroy the editor inside it */
+   if (mt_ui_close_by_window(_p) && w.styleMask & NSWindowStyleMaskClosable) { [w performClose:nil]; return nil; }
+   return mt_ui_close(_p) ? nil : e;
 }
 - (void)viewWillMoveToWindow:(NSWindow *)w {
    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
