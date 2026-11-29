@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.10.1", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.10.2", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -217,7 +217,7 @@ typedef struct {
    const clap_host_t *host;
    int machine;
    _Atomic uint64_t value[NPARAM];    /* parameter values (double bits): host thread and audio thread */
-   _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, the tempo or the bar */
+   _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, SPD's and DTIM's by the tempo or the bar */
    _Atomic bool pattern_loaded;       /* new state: the sounding locks are stale */
    _Atomic uint8_t ui_flag[NPARAM];   /* editor -> host: see UI_* */
    bool ui_open[NPARAM];              /* gestures the host has been told about */
@@ -266,6 +266,11 @@ static int32_t tick_of(double bpm) { return (int32_t)clamp(lround(24.0 * bpm), 7
 static double lfo_cycle(int spd, int mult) { return 128.0 / (spd << mult); }   /* SPD 0: infinite, it stands still */
 static double cycle_hz(double whole, double bpm) { return tick_of(bpm) / (24.0 * 240.0) / whole; }
 #define LFO_HZ 12.0   /* from here on a cycle reads in Hz: the editor's graph is all pink */
+/* An echo's distance in whole notes, as md_target makes it: (DTIM + 1) / 256, DTIM rounded. */
+static int32_t knob_word(double v) { return (int32_t)lrint(clamp(v, 0, 127) * 65536.0); }
+static double echo_whole(double dtim) { return (((knob_word(dtim) + 0x8000) >> 16) + 1) / 256.0; }
+static double echo_ms(double whole, double bpm) { return 24.0 * 240000.0 * whole / tick_of(bpm); }
+#define ECHO_MS 30.0   /* below it an echo reads in ms: it runs into the sound, too close to be heard as a note value */
 
 /* The machine's own start, which on the unit is long over by the first note:
  * an FX machine's mute or gain ramp, run on silence. */
@@ -783,13 +788,15 @@ static void ui_flush(Plugin *s, const clap_output_events_t *out) {
    }
 }
 
-/* The tempo and bar the cycles are written by. SPD's text changes with the bar, and with the tempo only while it reads in Hz. */
+/* The tempo and bar the cycles and the echo are written by. SPD's and DTIM's texts change with the bar, and with the
+ * tempo only while one reads in Hz or ms. */
 static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    const bool sig = tr && (tr->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) && tr->tsig_num && tr->tsig_denom;
    const float bpm = (float)s->tempo, bar = sig ? (float)tr->tsig_num / tr->tsig_denom : 1;
    const float bpm_was = atomic_exchange_explicit(&s->ui.bpm, bpm, memory_order_relaxed), bar_was = atomic_exchange_explicit(&s->ui.bar, bar, memory_order_relaxed);
    if (bpm == bpm_was && bar == bar_was) return;
-   bool changed = bar != bar_was;
+   const double echo = echo_whole(value(s, P_DTIM));
+   bool changed = bar != bar_was || echo_ms(echo, bpm) < ECHO_MS || echo_ms(echo, bpm_was) < ECHO_MS;
    for (int l = 0; l < 3; ++l) {
       const double whole = lfo_cycle((int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
       changed |= cycle_hz(whole, bpm) >= LFO_HZ || cycle_hz(whole, bpm_was) >= LFO_HZ;
@@ -920,7 +927,6 @@ static double ens_semitones(int s) {
 static bool is_onoff(int m, int id) { return (m == MT_NOIS && id == P_SYN + 2) || (m == MT_PULS && id == P_SYN + 6); }
 static bool is_listed(int m, int id) { return (m == MT_STAT && (id == 0 || id == 4)) || (m == MT_PAR && (id == 0 || id == 2 || id == 4)); }
 static bool is_dyn_ratio(int m, int id) { return m == MT_DYN && (id == 0 || id == 4); }
-static int32_t knob_word(double v) { return (int32_t)lrint(clamp(v, 0, 127) * 65536.0); }
 static double dyn_ratio(int id, int32_t w) { const double x = w / 8388608.0; return id ? 4 * x * x : 2 * x; }
 /* As the unit writes a ratio: these as fractions, others with three decimals
  * below 1 and two above, cut off, x.00 and x.50 shortened; the 24 listed ratios
@@ -960,16 +966,13 @@ static void signed_text(char *out, uint32_t cap, const char *fmt, double x) {
    snprintf(out, cap, fmt, x);
    if ((out[0] == '+' || out[0] == '-') && out[1] && strspn(out + 1, "0.") == strlen(out + 1)) memmove(out, out + 1, strlen(out));
 }
-/* An LFO's cycle: whole bars and their fractions, below a bar the nearest note value and how
- * much longer or shorter it is, and when it is fast, Hz. brief: what fits an LFO tab. */
-static void cycle_text(const Plugin *s, int spd, int mult, bool brief, char *out, uint32_t cap) {
-   const double bar = atomic_load_explicit(&s->ui.bar, memory_order_relaxed), whole = lfo_cycle(spd, mult);
-   const double hz = cycle_hz(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
-   if (spd <= 0) { snprintf(out, cap, "stopped"); return; }
-   if (hz >= LFO_HZ) { snprintf(out, cap, "%.*f Hz", !brief, hz); return; }
+/* A length: whole bars and their fractions, below a bar the nearest note value and how much
+ * longer or shorter it is. brief: what fits an LFO tab. */
+static void note_text(const Plugin *s, double whole, bool brief, char *out, uint32_t cap) {
+   const double bar = atomic_load_explicit(&s->ui.bar, memory_order_relaxed);
    double near = bar;
    char name[16] = "";
-   for (int d = 0; d < 8; ++d)
+   for (int d = 0; d < 9; ++d)
       for (int kind = 0; kind < 3; ++kind) {   /* straight, dotted, triplet */
          const double x = (kind == 1 ? 1.5 : kind == 2 ? 2.0 / 3 : 1) / (1 << d);
          if (x >= bar - 1e-9 || x > 1 || fabs(log(whole / x)) >= fabs(log(whole / near))) continue;
@@ -993,7 +996,23 @@ static void cycle_text(const Plugin *s, int spd, int mult, bool brief, char *out
    else if (brief || !percent) snprintf(out, cap, "\u2248%s", name);
    else snprintf(out, cap, "\u2248%s %s%d%%", name, percent < 0 ? "\u2212" : "+", abs(percent));
 }
-/* A typed cycle in whole notes: "1/4", "3/16", "1/8T", "1/8.", "2 bars", "5 Hz". Not a plain number: that is SPD's own. */
+/* An LFO's cycle, in Hz when it is fast. */
+static void cycle_text(const Plugin *s, int spd, int mult, bool brief, char *out, uint32_t cap) {
+   const double whole = lfo_cycle(spd, mult), hz = cycle_hz(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   if (spd <= 0) snprintf(out, cap, "stopped");
+   else if (hz >= LFO_HZ) snprintf(out, cap, "%.*f Hz", !brief, hz);
+   else note_text(s, whole, brief, out, cap);
+}
+/* DTIM and how far apart its echoes are. */
+static void echo_text(const Plugin *s, double v, char *out, uint32_t cap) {
+   const double whole = echo_whole(v), ms = echo_ms(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   const double x = lrint(clamp(v, 0, 127) * 10) / 10.0;
+   char t[32];
+   if (ms < ECHO_MS) snprintf(t, sizeof t, "%.1f ms", ms);
+   else note_text(s, whole, false, t, sizeof t);
+   snprintf(out, cap, "%.1f (%s)", x < 256 * whole - 0.5 ? x : x - 0.1, t);   /* 63.46 plays as 63 and reads 63.4: 63.5 plays as 64 */
+}
+/* A typed length in whole notes: "1/4", "3/16", "1/8T", "1/8.", "2 bars", "5 Hz", "250 ms". Not a plain number: that is the knob's own. */
 static bool cycle_typed(const Plugin *s, const char *text, double *whole) {
    char *end = NULL;
    const double x = strtod(text, &end);
@@ -1012,6 +1031,9 @@ static bool cycle_typed(const Plugin *s, const char *text, double *whole) {
          end += end[3] == 's' || end[3] == 'S' ? 4 : 3;
       } else if (!strncasecmp(end, "hz", 2)) {
          *whole = cycle_hz(x, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));   /* x cycles a second: hz and whole change places */
+         end += 2;
+      } else if (!strncasecmp(end, "ms", 2)) {
+         *whole = cycle_hz(1000 / x, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
          end += 2;
       } else return false;
    }
@@ -1065,6 +1087,7 @@ static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *
       else ratio_text(out, cap, dyn_ratio(id, knob_word(v)), false);
    } else if (id == P_BEND) snprintf(out, cap, "%s", range_name[(int)lrint(clamp(v, 0, 7))]);
    else if (id == P_MTUNE) snprintf(out, cap, "%.1f Hz", lrint(clamp(v, 400, 499.9) * 10) / 10.0);
+   else if (id == P_DTIM) echo_text(s, v, out, cap);
    else if (bipolar(m, id)) signed_text(out, cap, "%+.1f", v - 64);
    else snprintf(out, cap, "%.1f", v);
    return true;
@@ -1089,19 +1112,20 @@ static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *te
          for (int d = 0; d < 8; ++d)
             if (!strcasecmp(text, dest_name(s->machine, page, d))) { *v = d; return true; }
       }
+   }
+   const bool spd = list_field(id) == L_SPD;
+   if (spd || id == P_DTIM) {
       double whole;
-      if (f == L_SPD && cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
-         const double k = 128.0 / whole / (1 << (int)lrint(value(s, id - L_SPD + L_MULT)));
-         if (!(k >= 0.5 && k <= 128)) return false;
-         *v = clamp(round(k), 1, 127);
+      if (cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
+         const double k = spd ? 128.0 / whole / (1 << (int)lrint(value(s, id - L_SPD + L_MULT))) : 256 * whole;
+         if (!(k >= 0.5 && (spd ? k <= 128 : k < 128.5))) return false;
+         *v = spd ? clamp(round(k), 1, 127) : round(k) - 1;
          return true;
       }
-      if (f == L_SPD) {   /* else only its number, as "64" or "64 (2 bars)": a misspelt cycle is no SPD */
-         char *end = NULL;
-         strtod(text, &end);
-         while (*end == ' ') ++end;
-         if (*end && *end != '(') return false;
-      }
+      char *end = NULL;   /* else only its number, as "64" or "64 (2 bars)": a misspelt length is no value */
+      strtod(text, &end);
+      while (*end == ' ') ++end;
+      if (*end && *end != '(') return false;
    }
    if (is_switch(id)) {
       if (!strcasecmp(text, "on")) { *v = 1; return true; }

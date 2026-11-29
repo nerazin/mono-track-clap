@@ -15,6 +15,7 @@
  *  - LFO list knobs show their entries, and DEST names follow PAGE
  *  - SPD's text has the LFO's cycle beside the number, by MULT and the host's tempo and bar, and the host
  *    is told when it changes; a typed cycle picks the SPD for the MULT there is
+ *  - DTIM's has the echo's distance, of DTIM rounded as the delay does; a typed one picks the nearest DTIM
  *  - state round trip, rejected bad states, parameter text round trip, states of
  *    0.1.0, 0.2.0 and 0.4 (16 steps), 0.5 and 0.6 to 0.8.3 (no editor size)
  *  - the editor's size in the state: kept, fitted, and left out of presets
@@ -39,7 +40,7 @@
 #define WIDTH (PAT + 10 + 64 * 56)   /* the editor's, two bytes */
 #define STATE_SIZE (WIDTH + 2)
 #define N 88200
-enum { SYN = 0, AMP = 8, FILT = 16, EFX = 24, LFO = 32, LEVEL = 56, LPKEY, HPKEY, BEND, MTUNE, POLY, TRIG_SYN, TRIG_FILT, TRIG_LFO, LOCK_END, ASSIGN };   /* ASSIGN: VEL 1, VEL 2, KEY 1, KEY 2, each PAGE DEST ADD */
+enum { SYN = 0, AMP = 8, FILT = 16, EFX = 24, DTIM = 27, LFO = 32, LEVEL = 56, LPKEY, HPKEY, BEND, MTUNE, POLY, TRIG_SYN, TRIG_FILT, TRIG_LFO, LOCK_END, ASSIGN };   /* ASSIGN: VEL 1, VEL 2, KEY 1, KEY 2, each PAGE DEST ADD */
 static const char *const ids[15] = {"sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn",
    "thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger"};
 #define FX0 8   /* the first FX machine */
@@ -413,7 +414,7 @@ int main(int argc, char **argv) {
          /* a cycle typed into the host: the SPD for the MULT there is, where it reaches */
          static const struct { int mult; const char *typed; double spd; } typed[] = {
             {3, "1/4", 64}, {4, "1/4", 32}, {2, "1/4", 127}, {1, "1/4", -1}, {3, "3/16", 85}, {3, "1/4.", 43}, {3, "1/4d", 43}, {4, "1/8T", 96}, {4, "1/8t", 96}, {4, "1/12", 96}, {0, "2 bars", 64}, {0, "1bar", 127},
-            {1, "1 BAR", 64}, {0, "1.5 bars", 85}, {4, "5 Hz", 80}, {4, "5hz", 80}, {6, "1/64", 127}, {6, "1/65", -1}, {0, "128 bars", 1}, {0, "256 bars", 1}, {0, "257 bars", -1}, {3, "64", 64}, {3, "64 (1/8)", 64},
+            {1, "1 BAR", 64}, {0, "1.5 bars", 85}, {4, "5 Hz", 80}, {4, "5hz", 80}, {6, "1/64", 127}, {6, "1/65", -1}, {0, "128 bars", 1}, {0, "256 bars", 1}, {0, "257 bars", -1}, {0, "1.001 bars", 127}, {0, "0.997 bars", -1}, {3, "64", 64}, {3, "64 (1/8)", 64},
             {3, "200", 127}, {3, "1/4x", -1}, {3, "4 barz", -1}, {3, "1/0", -1}, {3, "1/", -1}, {3, "-1/4", -1}, {3, "0 Hz", -1}, {3, "nan Hz", -1}, {3, "inf bars", -1}, {3, "1/4 ", 64}, {3, "fast", -1}, {3, "", -1}};
          at_tempo(c, 120, 4, 4);
          for (unsigned i = 0; i < sizeof typed / sizeof typed[0]; ++i) {
@@ -452,8 +453,63 @@ int main(int argc, char **argv) {
             at_tempo(c, 140, 6, 8);
          }
          callbacks = 0;
-         set_params(c, (Set[]){{LFO + 5, 3}, {LFO + 7, 9}, {AMP, 3}}, 3);
+         set_params(c, (Set[]){{LFO + 5, 3}, {LFO + 7, 9}, {AMP, 3}, {DTIM, 3}, {DTIM, 64}}, 5);
          CHECK(!callbacks, "a value's own text is no news");
+         /* SPD takes a length in ms as well */
+         at_tempo(c, 120, 4, 4);
+         set_params(c, (Set[]){{LFO + 4, 3}}, 1);
+         CHECK(pc->text_to_value(c, LFO + 5, "500 ms", &v) && v == 64, "500 ms at 8X: %g", v);
+
+         /* DTIM: the number, then how far apart the echoes are, (DTIM + 1) / 256 of a whole note */
+         CHECK(pc->get_value(c, DTIM, &v) && pc->value_to_text(c, DTIM, v, t, sizeof t) && !strcmp(t, "64.0 (\u22481/4 +2%)"), "DTIM reads %s", t);
+         static const struct { double v, bpm; int num, den; const char *text; } echo[] = {
+            {63, 120, 4, 4, "63.0 (1/4)"}, {127, 120, 4, 4, "127.0 (1/2)"}, {31, 120, 4, 4, "31.0 (1/8)"}, {15, 120, 4, 4, "15.0 (1/16)"}, {7, 120, 4, 4, "7.0 (1/32)"},
+            {3, 120, 4, 4, "3.0 (1/64)"}, {95, 120, 4, 4, "95.0 (3/8)"}, {47, 120, 4, 4, "47.0 (3/16)"}, {23, 120, 4, 4, "23.0 (3/32)"},
+            {20, 120, 4, 4, "20.0 (\u22481/8T \u22122%)"}, {42, 120, 4, 4, "42.0 (\u22481/4T +1%)"}, {84, 120, 4, 4, "84.0 (\u22481/2T)"}, {126, 120, 4, 4, "126.0 (\u22481/2 \u22121%)"}, {55, 120, 4, 4, "55.0 (\u22481/4 \u221212%)"},
+            /* as the delay rounds it: the number does not round past where the next one's echo begins */
+            {63.4, 120, 4, 4, "63.4 (1/4)"}, {63.46, 120, 4, 4, "63.4 (1/4)"}, {63.4999, 120, 4, 4, "63.4 (1/4)"}, {63.5, 120, 4, 4, "63.5 (\u22481/4 +2%)"}, {62.5, 120, 4, 4, "62.5 (1/4)"}, {62.46, 120, 4, 4, "62.4 (\u22481/4 \u22122%)"},
+            {63.44, 120, 4, 4, "63.4 (1/4)"}, {0.46, 30, 4, 4, "0.4 (1/256)"}, {-1, 30, 4, 4, "0.0 (1/256)"}, {126.97, 120, 4, 4, "127.0 (1/2)"}, {300, 120, 4, 4, "127.0 (1/2)"},
+            /* under 30 ms, at the delay's own tempo of 30 to 300 */
+            {2, 120, 4, 4, "2.0 (23.4 ms)"}, {0, 120, 4, 4, "0.0 (7.8 ms)"}, {2, 94, 4, 4, "2.0 (29.9 ms)"}, {2, 93, 4, 4, "2.0 (3/256)"}, {0, 30, 4, 4, "0.0 (1/256)"}, {0, 20, 4, 4, "0.0 (1/256)"},
+            {7, 250, 4, 4, "7.0 (1/32)"}, {7, 251, 4, 4, "7.0 (29.9 ms)"}, {0, 300, 4, 4, "0.0 (3.1 ms)"}, {0, 400, 4, 4, "0.0 (3.1 ms)"}, {1, 30, 4, 4, "1.0 (1/128)"}, {4, 60, 4, 4, "4.0 (\u22481/32T \u22126%)"},
+            /* a bar is the host's */
+            {127, 120, 2, 4, "127.0 (1 bar)"}, {126, 120, 2, 4, "126.0 (\u22480.99 bars)"}, {63, 120, 2, 4, "63.0 (1/4)"}, {127, 120, 1, 4, "127.0 (2 bars)"}, {63, 120, 1, 4, "63.0 (1 bar)"}, {64, 120, 1, 4, "64.0 (\u22481.02 bars)"}, {127, 120, 3, 4, "127.0 (1/2)"}, {127, 120, 0, 0, "127.0 (1/2)"}};
+         for (unsigned i = 0; i < sizeof echo / sizeof echo[0]; ++i) {
+            at_tempo(c, echo[i].bpm, echo[i].num, echo[i].den);
+            CHECK(pc->value_to_text(c, DTIM, echo[i].v, t, sizeof t) && !strcmp(t, echo[i].text), "DTIM %g at %g, %d/%d: '%s', not '%s'", echo[i].v, echo[i].bpm, echo[i].num, echo[i].den, t, echo[i].text);
+         }
+         /* every text reads back as a value with the same echo and the same text */
+         for (int bar = 1; bar <= 4; ++bar)
+            for (int bpm = 30; bpm <= 300; bpm += 90) {
+               at_tempo(c, bpm, bar, 4);
+               for (int k = 0; k <= 127 * 100; ++k) {
+                  char back[CLAP_NAME_SIZE];
+                  const double was = k / 100.0;
+                  CHECK(pc->value_to_text(c, DTIM, was, t, sizeof t) && pc->text_to_value(c, DTIM, t, &v) && fabs(v - was) < 0.1001 && floor(v + 0.5) == floor(was + 0.5) &&
+                        pc->value_to_text(c, DTIM, v, back, sizeof back) && !strcmp(t, back), "DTIM %g reads back from '%s' as %g", was, t, v);
+               }
+            }
+         /* a length typed: the nearest DTIM, where there is one */
+         static const struct { const char *typed; double dtim; } echoes[] = {
+            {"1/4", 63}, {"1/8", 31}, {"1/8T", 20}, {"1/8t", 20}, {"1/12", 20}, {"1/8.", 47}, {"1/8d", 47}, {"3/16", 47}, {"1/2", 127}, {"1/256", 0}, {"1/128", 1}, {"1/512", 0}, {"1/513", -1}, {"3/8", 95}, {"1/4T", 42},
+            {"1/1", -1}, {"3/2", -1}, {"0.5 bars", 127}, {"1 bar", -1}, {"1/4 ", 63}, {"500 ms", 63}, {"500ms", 63}, {"500 MS", 63}, {"1000 ms", 127}, {"1003 ms", 127}, {"1004 ms", -1}, {"4 ms", 0}, {"3 ms", -1}, {"2 Hz", 63},
+            {"64", 64}, {"63.5", 63.5}, {"64.0 (1/8)", 64}, {"200", 127}, {"-5", 0}, {"1/4x", -1}, {"4 barz", -1}, {"1/0", -1}, {"1/", -1}, {"-1/4", -1}, {"0 ms", -1}, {"-9 ms", -1}, {"nan ms", -1}, {"inf ms", -1}, {"1e-320 ms", -1}, {"5 msx", -1}, {"slow", -1}, {"", -1}};
+         at_tempo(c, 120, 4, 4);
+         for (unsigned i = 0; i < sizeof echoes / sizeof echoes[0]; ++i) {
+            v = -1;
+            const bool ok = pc->text_to_value(c, DTIM, echoes[i].typed, &v);
+            CHECK(ok ? v == echoes[i].dtim && !signbit(v) : echoes[i].dtim == -1, "DTIM typed '%s': %g, not %g", echoes[i].typed, ok ? v : -1, echoes[i].dtim);   /* -1: refused */
+         }
+         at_tempo(c, 60, 2, 4);
+         CHECK(pc->text_to_value(c, DTIM, "1 bar", &v) && v == 127 && pc->text_to_value(c, DTIM, "500 ms", &v) && v == 31, "at 60 BPM in 2/4: %g", v);
+         at_tempo(c, 20, 4, 4);
+         CHECK(pc->text_to_value(c, DTIM, "4000 ms", &v) && v == 127, "4 s at 20 BPM, which the delay takes as 30: %g", v);
+         /* the host is told of the tempo only while DTIM reads in ms, and of the bar always */
+         at_tempo(c, 120, 4, 4);
+         CHECK(at_tempo(c, 140, 4, 4) == 0, "DTIM 64 does not read in ms");
+         CHECK(at_tempo(c, 140, 3, 4) == 1, "3/4");
+         set_params(c, (Set[]){{DTIM, 7}}, 1);
+         CHECK(at_tempo(c, 200, 3, 4) == 0 && at_tempo(c, 251, 3, 4) == 1 && at_tempo(c, 260, 3, 4) == 1 && at_tempo(c, 260, 3, 4) == 0 && at_tempo(c, 200, 3, 4) == 1 && at_tempo(c, 180, 3, 4) == 0, "DTIM 7 reads in ms from 251 BPM on");
          c->stop_processing(c);
          c->deactivate(c);
          c->destroy(c);

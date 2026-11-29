@@ -29,6 +29,8 @@
  *    new one in any of its forms (numbers, names, ratios, Hz), Enter or a click elsewhere
  *    takes it, Esc drops it, text that reads as no value beeps; while a step is held it
  *    types the lock; a double-click elsewhere on the knob still resets it
+ *  - DTIM has the echo's distance on a second line, which follows the tempo, the bar, a held lock, a sounding
+ *    one and modulation; a length typed there picks the nearest DTIM, or locks it
  *  - an FX machine's editor (PHASER): its unused knob takes no typing, its INP
  *    reads 0.0 at 64 and takes a typed -6
  *  - the size: saved in the state but not in a preset, not moved by a load once the editor was
@@ -1650,6 +1652,157 @@ int main(int argc, char **argv) {
          pixel(sx + 20, sy + 83, right_);
          CHECK(in[0] > 40 && right_[0] < 40, "the light hugs a short cycle: %d %d", in[0], right_[0]);
       }
+
+      /* DTIM: the echo's distance, on a second line as SPD's */
+      {
+         enum { DTIM = P_EFX + 3 };
+         const CGFloat dx = kx(3, 3), dy = 52;
+         const char *(^top)(void) = ^const char *{ const Text *t = under(dx, dy + 87, 10); return t ? t->t : "(none)"; };
+         const char *(^echo)(void) = ^const char *{ const Text *t = under(dx, dy + 99, 8.5); return t ? t->t : "(none)"; };
+         atomic_store(&ui->bpm, 120);
+         atomic_store(&ui->bar, 1);
+         [V mouseExited:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(-5, 100) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+         lfo(0, 64, 0);
+         CHECK(val(DTIM) == 64 && !strcmp(top(), "64.0") && !strcmp(echo(), "\u22481/4 +2%"), "DTIM %g reads '%s' over '%s'", val(DTIM), top(), echo());
+         shot(dir, "26_echo");
+         static const struct { double v; float bpm, bar; const char *number, *echo; } times[] = {
+            {63, 120, 1, "63.0", "1/4"}, {20, 120, 1, "20.0", "\u22481/8T \u22122%"}, {127, 120, 1, "127.0", "1/2"}, {2, 120, 1, "2.0", "23.4 ms"}, {18, 60, 1, "18.0", "\u22481/8T \u221211%"}, {17, 60, 1, "17.0", "\u22481/16 +12%"},
+            {13, 60, 1, "13.0", "\u22481/16 \u221212%"}, {6, 30, 1, "6.0", "\u22481/32 \u221212%"}, {8, 60, 1, "8.0", "\u22481/32 +12%"}, {0, 30, 1, "0.0", "1/256"}, {126, 120, 0.5, "126.0", "\u22480.99 bars"}, {126, 120, 0.125, "126.0", "\u22483.97 bars"},
+            {63.46, 120, 1, "63.4", "1/4"}, {63.5, 120, 1, "63.5", "\u22481/4 +2%"}};
+         for (unsigned i = 0; i < sizeof times / sizeof times[0]; ++i) {
+            atomic_store(&ui->bpm, times[i].bpm);
+            atomic_store(&ui->bar, times[i].bar);
+            setp(DTIM, times[i].v);
+            draw();
+            CHECK(!strcmp(top(), times[i].number) && !strcmp(echo(), times[i].echo), "DTIM %g at %g, bar %g: '%s' over '%s'", times[i].v, times[i].bpm, times[i].bar, top(), echo());
+            const Text *a = under(dx, dy + 99, 8.5);
+            CHECK(a->w <= a->r.size.width && NSContainsRect(NSInsetRect(NSMakeRect(dx - 27, dy, 54, 104), -3, -3), a->r), "'%s' is %g wide", a->t, a->w);
+            if (i == 4) shot(dir, "27_echo_longest");
+         }
+         /* every DTIM's line fits, at a tempo where none reads in ms and at one where many do */
+         for (int bpm = 30; bpm <= 300; bpm += 270)
+            for (int bar = 1; bar <= 8; bar *= 2)
+               for (int k = 0; k < 128; ++k) {
+                  atomic_store(&ui->bpm, bpm);
+                  atomic_store(&ui->bar, bar / 4.0f);
+                  setp(DTIM, k);
+                  char t[CLAP_NAME_SIZE];
+                  CHECK(PA->value_to_text(P, DTIM, k, t, sizeof t), "text");
+                  t[strlen(t) - 1] = 0;
+                  NSString *line = [NSString stringWithUTF8String:strchr(t, '(') + 1];
+                  CHECK([line sizeWithAttributes:@{NSFontAttributeName: [NSFont monospacedSystemFontOfSize:8.5 weight:NSFontWeightRegular]}].width <= 60, "DTIM %d's '%s'", k, t);
+               }
+         atomic_store(&ui->bpm, 120);
+         atomic_store(&ui->bar, 1);
+         /* whatever it depends on redraws it */
+         BOOL (^redrawsEcho)(void) = ^BOOL { pump(); const BOOL it = redrawn(dx, dy + 99); ndirty = 0; return it; };
+         setp(DTIM, 127);
+         redrawsEcho();
+         CHECK(!redrawsEcho(), "the echo redraws for nothing");
+         atomic_store(&ui->bar, 0.5f);
+         CHECK(redrawsEcho(), "the bar leaves the old echo drawn");
+         atomic_store(&ui->bpm, 140);
+         CHECK(!redrawsEcho(), "bars do not depend on the tempo");
+         setp(DTIM, 1);
+         CHECK(redrawsEcho(), "a value");
+         atomic_store(&ui->bpm, 120);
+         CHECK(redrawsEcho(), "the tempo leaves the old ms drawn");
+         atomic_store(&ui->bar, 1);
+         /* a held step's lock, a lock sounding, a drag under it and the host's modulation */
+         setp(DTIM, 64);
+         flush();
+         right(padx(2), PADY);
+         drag(kx(3, 3), ky(3), 4);
+         draw();
+         const int locked = lockv(2, DTIM);
+         CHECK(locked >= 0 && locked < 64, "DTIM locked at %d", locked);
+         char want[CLAP_NAME_SIZE];
+         CHECK(PA->value_to_text(P, DTIM, locked, want, sizeof want) && !strncmp(want, top(), strlen(top())) && strstr(want, echo()) && strcmp(echo(), "\u22481/4 +2%"), "held: '%s' over '%s', not '%s'", top(), echo(), want);
+         right(padx(2), PADY);
+         draw();
+         CHECK(!strcmp(echo(), "\u22481/4 +2%"), "let go: %s", echo());
+         atomic_store(&ui->active[DTIM], 31);
+         draw();
+         CHECK(!strcmp(top(), "31.0") && !strcmp(echo(), "1/8"), "a lock sounding: %s, %s", top(), echo());
+         atomic_store(&ui->active[DTIM], -1);
+         atomic_store(&ui->mod[DTIM], -1);
+         draw();
+         CHECK(!strcmp(top(), "63.0") && !strcmp(echo(), "1/4"), "modulated: %s, %s", top(), echo());
+         atomic_store(&ui->mod[DTIM], 0);
+         right(padx(2), PADY);
+         click(kx(3, 3), ky(3));   /* unlocks it */
+         right(padx(2), PADY);
+         CHECK(lockv(2, DTIM) == -1, "step 3's DTIM unlocked");
+         /* the field holds the number alone; a length typed picks the nearest DTIM, as a knob's move */
+         void (^typeEcho)(const char *, SEL) = ^(const char *t, SEL how) {
+            dbl(dx, dy + 87);
+            CHECK(field() && [field().currentEditor isKindOfClass:NSTextView.class], "no field to type '%s' into", t);
+            flush();
+            undoSteps = undoCancels = begins = ends = values = rescans = dirties = 0;
+            NSTextView *ed = (NSTextView *)field().currentEditor;
+            [ed selectAll:nil];
+            [ed insertText:[NSString stringWithUTF8String:t] replacementRange:ed.selectedRange];
+            if (how) [ed doCommandBySelector:how];
+            pump();
+         };
+         setp(DTIM, 63.5);
+         dbl(dx, dy + 99);
+         CHECK(field() && !strcmp(field().stringValue.UTF8String, "63.5"), "the field holds '%s'", field() ? field().stringValue.UTF8String : "(none)");
+         [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+         pump();
+         static const struct { const char *typed; double v; } lengths[] = {{"1/4", 63}, {"1/8T", 20}, {"1/8.", 47}, {"3/16", 47}, {"1/2", 127}, {"250 ms", 31}, {"0.25 bars", 63}, {"4 Hz", 31}, {"12", 12}, {"12.5", 12.5}, {"64.0 (1/8)", 64}};
+         for (unsigned i = 0; i < sizeof lengths / sizeof lengths[0]; ++i) {
+            setp(DTIM, 5);
+            typeEcho(lengths[i].typed, enter);
+            flush();
+            CHECK(!field() && val(DTIM) == lengths[i].v, "typed %s: DTIM %g", lengths[i].typed, val(DTIM));
+            CHECK(begins == 1 && ends == 1 && values == 1 && !undoSteps && !rescans && !dirties, "%s as a knob's move: %d values, %d steps", lengths[i].typed, values, undoSteps);
+         }
+         setp(DTIM, 5);
+         static const char *const refused[] = {"1/1", "1 bar", "1/513", "1/4x", "4 barz", "2000 ms", "soon"};
+         for (int i = 0; i < 7; ++i) {
+            typeEcho(refused[i], enter);
+            CHECK(field() && val(DTIM) == 5, "%s: %g", refused[i], val(DTIM));
+            [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+            pump();
+            CHECK(!field(), "Esc");
+         }
+         /* held steps: their locks */
+         right(padx(2), PADY);
+         right(padx(5), PADY);
+         typeEcho("1/8T", enter);
+         CHECK(lockv(2, DTIM) == 20 && lockv(5, DTIM) == 20 && lockv(3, DTIM) == -1 && val(DTIM) == 5 && undoSteps == 1 && !values, "locked: %d %d, kit %g", lockv(2, DTIM), lockv(5, DTIM), val(DTIM));
+         draw();
+         CHECK(!strcmp(top(), "20.0") && !strcmp(echo(), "\u22481/8T \u22122%"), "the lock's echo: %s", echo());
+         right(padx(2), PADY);
+         right(padx(5), PADY);
+         /* the light covers both lines and stays within a redraw of the knob */
+         atomic_store(&ui->bpm, 60);
+         setp(DTIM, 18);
+         draw();
+         const NSRect both = NSMakeRect(dx - 27, dy + 79, 54, 26);
+         const uint64_t unlit = rectHash(both);
+         [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(dx, dy + 102) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+         pump();
+         CHECK(rectHash(both) != unlit, "the echo's line does not light up");
+         shot(dir, "28_echo_hover");
+         int in[3], left[3], right_[3], below[3];
+         pixel(dx - 27, dy + 81, in);
+         pixel(dx - 31.5, dy + 92, left);
+         pixel(dx + 31.5, dy + 92, right_);
+         pixel(dx, dy + 106, below);
+         CHECK(in[0] > 40 && left[0] < 40 && right_[0] < 40 && below[0] < 40, "the light's box: %d %d %d %d", in[0], left[0], right_[0], below[0]);
+         setp(DTIM, 63);
+         draw();
+         pixel(dx - 15, dy + 83, in);
+         pixel(dx + 20, dy + 83, right_);
+         CHECK(in[0] > 40 && right_[0] < 40, "the light hugs a short one: %d %d", in[0], right_[0]);
+         setp(DTIM, 64);
+         draw();
+         pixel(dx - 22, dy + 81, in);
+         pixel(dx + 27, dy + 81, right_);
+         CHECK(in[0] > 40 && right_[0] < 40, "the light hugs the smaller line: %d %d", in[0], right_[0]);
+      }
       method_setImplementation(m, (IMP)real);
       g->destroy(P);
       [W close];
@@ -2848,6 +3001,16 @@ int main(int argc, char **argv) {
       NSEvent *const e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
                                         characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
       int (^setup)(void) = ^int { return [[V valueForKey:@"_setup"] intValue]; };
+      {   /* the ratio is part of an interval, so its field has it */
+         setp(P_SYN + 1, 104);
+         pump();
+         dbl(kx(0, 1), 52 + 87);
+         NSTextField *fd = nil;
+         for (NSView *v in V.subviews) if ([v isKindOfClass:NSTextField.class]) fd = (NSTextField *)v;
+         CHECK(fd && !strcmp(fd.stringValue.UTF8String, "+7.02 st (3/2)"), "PCH3's field: %s", fd ? fd.stringValue.UTF8String : "none");
+         [(NSTextView *)fd.currentEditor doCommandBySelector:@selector(cancelOperation:)];
+         pump();
+      }
       hideMode = 1;
       esc();
       CHECK(hides == 1, "Esc: %d requests", hides);

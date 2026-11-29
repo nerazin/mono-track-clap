@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_10_1
+#define MTEditorView MonoTrackEditorView_0_10_2
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -155,8 +155,9 @@ static void dot(CGContextRef g, CGPoint o, double r, double f, double size, NSCo
 
 /* The pin's handle in an LFO tab's top-left corner, and where PTCH, which has no knob, can be
  * dropped: beside the tabs, there only during a drag. */
-/* An LFO's SPD, whose value has the LFO's cycle beside it. */
+/* An LFO's SPD, whose value has the LFO's cycle beside it. DTIM's has the echo's distance. */
 static BOOL isSpeed(int ident) { return ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 5; }
+static BOOL isTimed(int ident) { return isSpeed(ident) || ident == P_DTIM; }
 static NSRect pinRect(int l) { return NSMakeRect(977 + 76 * l, 16, 13, 14); }
 static NSRect pitchRect(void) { return NSMakeRect(912, 19, 56, 22); }
 
@@ -585,7 +586,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    NSColor *color = lit ? C(LOCK, 1) : hot ? C(VALUE, 1) : C(MUTED, holding && lockable ? 0.6 : 1);
    drawText(text, NSMakeRect(c->r.origin.x, c->r.origin.y + 80, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
-   if (ratio && isSpeed(ident)) {   /* the longest, as "≈1/16T −13%", fills what a redraw of the knob covers */
+   if (ratio && isTimed(ident)) {   /* the longest, as "≈1/16T −13%", fills what a redraw of the knob covers */
       ratio[strlen(ratio) - 1] = 0;
       drawText(ratio + 1, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + 93, c->r.size.width + 6, 13), 8.5, NSFontWeightRegular, color, NSTextAlignmentCenter);
    } else if (ratio) drawText(ratio, NSMakeRect(c->r.origin.x, c->r.origin.y + 93, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
@@ -646,10 +647,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const size_t n = ratio ? (size_t)(ratio - t) : strlen(t);
    size_t m = 0;
    for (const char *k = ratio ? ratio + 2 : ""; *k; ++k) m += (*k & 0xc0) != 0x80;   /* letters, not bytes: SPD's has signs of three */
-   const CGFloat tw = cw * fmax(n, isSpeed([self paramOf:c]) ? (m - 1) * 0.85 : m);   /* SPD's second line is smaller, without the bracket */
+   const BOOL timed = isTimed([self paramOf:c]);
+   const CGFloat tw = cw * fmax(n, timed ? (m - 1) * 0.85 : m);   /* a time's line is smaller, without the bracket */
    if (c->kind == C_SLIDER) return NSMakeRect(NSMaxX(c->r) - tw - 4, c->r.origin.y - 1, tw + 7, 16);
    const CGFloat w = fmin(tw + 8, c->r.size.width + 6);   /* no wider than a redraw of the knob */
-   return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, isSpeed([self paramOf:c]) ? 26 : ratio ? 29 : 16);
+   return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, timed ? 26 : ratio ? 29 : 16);
 }
 /* Where the mouse lights the value and a double-click types it: on a knob its whole
  * line, so a value that just got shorter is still under a second click. */
@@ -691,8 +693,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const Ctl *c = &_c[i];
    const int ident = [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
-   if (isSpeed(ident)) snprintf(t, sizeof t, "%.0f", [self shown:ident]);   /* a cycle typed replaces it, so it has none */
-   else _params->value_to_text(_p, (clap_id)ident, [self shown:ident], t, sizeof t);
+   _params->value_to_text(_p, (clap_id)ident, [self shown:ident], t, sizeof t);
+   char *time = isTimed(ident) ? strstr(t, " (") : NULL;
+   if (time) *time = 0;   /* a time typed replaces it, so it has none */
    [self endScroll];
    const unsigned h = [self held];
    _fieldCtl = i;
@@ -1122,7 +1125,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
-      if (isSpeed(ident)) {   /* SPD's cycle from its MULT and the host's tempo and bar */
+      if (isTimed(ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT */
          char t[CLAP_NAME_SIZE];
          [self valueOf:c text:t];
          h = mixText(h, t);

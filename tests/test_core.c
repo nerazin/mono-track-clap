@@ -111,6 +111,32 @@ int main(void) {
                bad = 1;
             }
          }
-   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats");
+   /* what DTIM's rest on: the echo of a step comes (DTIM + 1) / 256 of a whole note after it, DTIM rounded, give or
+    * take the 2 to 4 samples of the delay's own filters and a thousandth where the line is slowed down */
+   static MonoDelay dl;
+   for (int bpm = 60; bpm <= 300 && !bad; bpm += bpm < 120 ? 60 : 180)
+      for (int k = 0; k < 255 && !bad; ++k) {   /* halves too: 63.5 is 64's */
+         const int32_t ctl[MD_CONTROLS] = {k << 15, 0, 0, 127 << 16, 127 << 16}, full = 0x400000;
+         const double want = ((k + 1) / 2 + 1) / 256.0 * 240 / bpm * 44100;
+         md_reset(&dl);
+         md_settle(&dl, ctl[MD_TIME], (uint32_t)(24 * bpm));
+         int64_t n = 0;
+         int came = 0;
+         for (; !came && n < 1.1 * want + 400; n += !came) {
+            static int32_t in[2][MD_FRAMES], out[2][MD_FRAMES];
+            const int j = (int)(n % MD_FRAMES);
+            if (!j) {
+               for (int i = 0; i < MD_FRAMES; ++i) in[0][i] = in[1][i] = n ? full : 0;   /* it steps at sample 16 */
+               md_block(&dl, ctl, (uint32_t)(24 * bpm), (const int32_t (*)[MD_FRAMES])in, out);
+            }
+            came = abs(out[0][j]) > full * 0.45;
+         }
+         const double off = n - MD_FRAMES - want;
+         if (!came || off < -0.0012 * want - 1 || off > 0.0012 * want + 5) {
+            printf("FAIL echo: DTIM %.1f at %d BPM after %.0f samples, not %.0f\n", k / 2.0, bpm, off + want, want);
+            bad = 1;
+         }
+      }
+   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later");
    return bad;
 }

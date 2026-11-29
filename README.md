@@ -148,7 +148,7 @@ now, and a violet arc shows what the host's modulation adds.
 
 A knob's or slider's value lights up under the pointer. Double-click it to type
 a new value, in any form the knob reads: a number, a name (RND, AMP, VOL, 1OCT),
-a ratio (3/2, 1/8), Hz, or on SPD a cycle (1/4, 2 bars). Enter or a click elsewhere takes it, Esc drops it, and
+a ratio (3/2, 1/8), Hz, or on SPD and DTIM a length (1/4, 1/8T, 250 ms). Enter or a click elsewhere takes it, Esc drops it, and
 text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. A double-click elsewhere on a knob resets it.
 
@@ -346,11 +346,28 @@ second line. One cycle lasts 512 / (SPD × MULT) beats:
   values and bars are not the host's.
 
 Typed into SPD in the editor, a cycle picks SPD and MULT: `1/4`, `3/16`, `1/8T`, `1/8.` or `1/8d`
-(dotted), `2 bars`, `5 Hz`. It takes the nearest pair; of equally near ones it keeps MULT as it is, else
+(dotted), `2 bars`, `5 Hz`, `250 ms`. It takes the nearest pair; of equally near ones it keeps MULT as it is, else
 takes the lowest MULT, where SPD is finest. Where MULT changes too, both are one undo step and, like
 the pin's drop, not recorded as automation. While a step is held they are that step's locks, MULT's only if it
 changes. A plain number is SPD's own. A host types one parameter at a time, so there a cycle picks only
 SPD, for the MULT there is, and is refused if that cannot reach it.
+
+DTIM's text has how far apart the echoes are, in the host as `63.0 (1/4)` and in the editor on a second
+line. The echo comes (DTIM + 1) / 256 of a whole note after the sound, so 63 is a quarter note and the
+default 64 is 1.6% longer: `≈1/4 +2%`.
+- It reads as SPD's cycle does: the nearest note value, with `≈` where it is not exact, or bars. The longest,
+  127, is 1/2, so bars appear only in short time signatures such as 2/4.
+- Straight notes are exact from 1/256 (0) to 1/2 (127) and dotted ones from 3/256 (2) to 3/8 (95): `1/8` is 31,
+  `3/16` is 47. Triplets never are: `1/8T` is nearest at 20, 1.6% short.
+- **Under 30 ms** it reads in milliseconds: such an echo runs into the sound. At 120 BPM that is DTIM 0 to 2.
+- The delay rounds DTIM to a whole number, 63.5 to 64, and the text goes by that.
+- In the editor it is of what sounds: a held step's lock, a sounding lock and the host's modulation count, but
+  not an LFO. The delay glides to a new time, so for a moment after a move the echo is not there yet.
+- Outside 30–300 BPM the delay runs at 30 or 300, as the LFOs do.
+
+Typed into DTIM, in the editor or the host, a length picks the nearest DTIM: `1/4`, `3/16`, `1/8T`, `1/8.`,
+`0.5 bars`, `250 ms`, `4 Hz`. One out of reach is refused. A plain number is DTIM's own. While a step is held it is
+that step's lock.
 
 LFO speed, HOLD, the portamento and the delay time all follow the host's tempo.
 
@@ -523,8 +540,9 @@ sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
 opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other,
-and reads and types the LFO cycles. `test_core` also checks the rule they rest on: at every SPD and MULT, at six
-tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat. All three also pass
+and reads and types the LFO cycles and DTIM's echo. `test_core` also checks the rules they rest on: at every SPD and
+MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
+300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 
