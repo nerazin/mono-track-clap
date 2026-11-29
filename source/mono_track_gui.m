@@ -30,9 +30,9 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_9_2
+#define MTEditorView MonoTrackEditorView_0_10_0
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
 enum { S_VEL = 5, S_KEY = 6 };
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
@@ -245,6 +245,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _downAt[16], _noteAt[UI_STEPS];
    uint32_t _noteSeen[UI_STEPS];
    int _page;           /* the page the pads show */
+   BOOL _pageSel;       /* it is selected, by a right-click: its CPY and PST are shown */
    int _setup;          /* the setup window open: 0 VEL, 1 KEY, -1 none */
    int _hover;          /* the control whose value is under the mouse, or -1 */
    NSTextField *_field; /* a value being typed: for control _fieldCtl, parameter _fieldId, */
@@ -334,6 +335,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_SPEED id:0 section:0 rect:NSMakeRect(988, 346, 38, 26) label:NULL];
    static const char *const pages[4] = {"1", "2", "3", "4"};
    for (int k = 0; k < 4; ++k) [self add:C_PAGE id:k section:0 rect:NSMakeRect(1030 + 24 * k, 346, 22, 26) label:pages[k]];
+   [self add:C_PCOPY id:0 section:0 rect:NSMakeRect(994, 325, 30, 18) label:"CPY"];
+   [self add:C_PPASTE id:0 section:0 rect:NSMakeRect(1028, 325, 30, 18) label:"PST"];
+   [self add:C_PLOCKS id:0 section:0 rect:NSMakeRect(1062, 325, 62, 18) label:"PST LOCKS"];
    /* the setup windows, as the unit's ASSIGN window lays out its tabs: rows 1 and 2 of PAGE DEST ADD; KEY TRK adds HPF and LPF */
    for (int w = 0; w < 2; ++w) {
       const NSRect r = [self setupRect:w];
@@ -460,7 +464,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_SWITCH: case C_KEYS: [self drawSwitch:c]; break;
       case C_PAD: [self drawPad:c]; break;
       case C_CLEAR: [self drawClear:c]; break;
-      case C_COPY: case C_PASTE: [self drawPadButton:c index:i]; break;
+      case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: [self drawCopyButton:c index:i]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
       case C_SIZE: [self drawSize:c]; break;
@@ -800,15 +804,24 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (BOOL)stepHasContent:(int)step {
    return (atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> step & 1) || [self stepPages:step];
 }
-/* An empty step has nothing to copy, so it cannot replace what is on the clipboard. */
-- (BOOL)padButtonEnabled:(const Ctl *)c { return c->kind == C_COPY ? [self stepHasContent:[self stepOf:c->id]] : _ui->clip_full; }
+/* The same for a page, above the page buttons: shown while it is selected. */
+- (BOOL)copyButtonShown:(const Ctl *)c { return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : _pageSel; }
+/* An empty step or page has nothing to copy, so it cannot replace what is on the clipboard. */
+- (BOOL)copyButtonEnabled:(const Ctl *)c {
+   switch (c->kind) {
+   case C_COPY: return [self stepHasContent:[self stepOf:c->id]];
+   case C_PASTE: return _ui->clip_full;
+   case C_PCOPY: return !mt_ui_page_empty(_p, _page);
+   default: return _ui->page_full;
+   }
+}
 - (BOOL)flashing:(int)index { return index == _flashCtl && CACurrentMediaTime() - _flashAt < kPressFlash; }
-- (void)drawPadButton:(const Ctl *)c index:(int)index {
-   if (![self padButtonsShown:c->id]) return;
-   const BOOL on = [self padButtonEnabled:c], lit = on && [self flashing:index];
+- (void)drawCopyButton:(const Ctl *)c index:(int)index {
+   if (![self copyButtonShown:c]) return;
+   const BOOL on = [self copyButtonEnabled:c], lit = on && [self flashing:index];
    if (lit) fillRound(c->r, 3, C(VALUE, 1));
    else strokeRound(c->r, 3, 1, on ? C(TEXT, 0.9) : C(LINE, 1));
-   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 4, c->r.size.width, 13), 9, NSFontWeightSemibold,
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + c->r.size.height / 2 - 6, c->r.size.width, 13), 9, NSFontWeightSemibold,
             lit ? C(DARK, 1) : on ? C(TEXT, 1) : C(MUTED, 0.4), NSTextAlignmentCenter);
 }
 - (void)copyStep:(int)step {
@@ -871,7 +884,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (c->kind == C_PAGE) {
       const int play = [self playing];
       const BOOL shown = c->id == _page, used = c->id <= [self lastPage], here = play >= 0 && play / UI_PAGE == c->id;
-      if (shown) fillRound(c->r, 5, C(VALUE, 1));
+      if (shown) fillRound(c->r, 5, C(_pageSel ? LOCK : VALUE, 1));
       else strokeRound(c->r, 5, 1, here ? C(VALUE, 0.9) : used ? C(MUTED, 0.8) : C(LINE, 1));
       drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 15), 11, NSFontWeightSemibold,
                shown ? C(DARK, 1) : used ? C(TEXT, 0.85) : C(MUTED, 0.5), NSTextAlignmentCenter);
@@ -902,6 +915,12 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    if (_dragId >= 0) [self endDrag];
    [self endScroll];
    self.needsDisplay = YES;
+}
+/* A right-click on a page shows and selects it, and lets it go when it is. One past the end is not there to copy to. */
+- (void)selectPage:(int)k {
+   if (k > [self lastPage]) return;
+   _pageSel = !(_pageSel && k == _page);
+   [self showPage:k];
 }
 /* Opens setup window w (0 VEL, 1 KEY), or closes it at -1. A twist in the old one ends. */
 - (void)showSetup:(int)w {
@@ -1113,16 +1132,16 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_SWITCH: case C_KEYS: return mix(h, [self switchOn:c]);
    case C_SETUP: return mix(h, _setup == c->id);
    case C_CLEAR: return mix(h, [self canClear]);
-   case C_COPY: case C_PASTE: {
-      const BOOL shown = [self padButtonsShown:c->id];
-      return mix(mix(h, shown), shown ? [self padButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
+   case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: {
+      const BOOL shown = [self copyButtonShown:c];
+      return mix(mix(h, shown), shown ? [self copyButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
    }
    case C_SIZE: return mix(mix(h, [self sizeIsDefault]), percent(self.frame.size.width));
    case C_LEN: return mix(h, [self length]);
    case C_SPEED: return mix(h, atomic_load_explicit(&_ui->speed, memory_order_relaxed));
    case C_PAGE: {
       const int play = [self playing];
-      return mix(mix(mix(h, c->id == _page), c->id <= [self lastPage]), play >= 0 && play / UI_PAGE == c->id ? play : -1);
+      return mix(mix(mix(mix(h, c->id == _page), _pageSel), c->id <= [self lastPage]), play >= 0 && play / UI_PAGE == c->id ? play : -1);
    }
    default: {
       const int t = [self stepOf:c->id];
@@ -1177,7 +1196,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_escape) [NSEvent removeMonitor:_escape];
    _escape = nil;
 }
-/* Esc puts back a pin being dragged, else closes a setup window, else lets go of latched trigs, else closes the editor. A monitor sees it whatever has the window's keys,
+/* Esc puts back a pin being dragged, else closes a setup window, else lets go of latched trigs, else of a selected page, else closes the editor. A monitor sees it whatever has the window's keys,
  * so it works with KEYBOARD CAPTURE off; every other key, and Esc in a text field, passes by. */
 - (NSEvent *)escape:(NSEvent *)e {
    const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
@@ -1187,6 +1206,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_pin >= 0) { [self endPin:NO]; return nil; }
    if (_setup >= 0) { [self showSetup:-1]; return nil; }
    if (_heldLatch) { _heldLatch = 0; return nil; }
+   if (_pageSel) { _pageSel = NO; return nil; }
    NSWindow *w = self.window;   /* touch nothing of self after closing: the host may destroy the editor inside it */
    if (mt_ui_close_by_window(_p) && w.styleMask & NSWindowStyleMaskClosable) { [w performClose:nil]; return nil; }
    return mt_ui_close(_p) ? nil : e;
@@ -1221,6 +1241,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self closeField:2];
    [self endPin:NO];
    _heldMouse = _heldKey = _heldLatch = 0;
+   _pageSel = NO;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
@@ -1391,7 +1412,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    for (int i = 0; i < _n; ++i) {
       if (_c[i].kind == C_TITLE || ![self visible:&_c[i]]) continue;
       if (_setup >= 0 && _c[i].section < S_VEL && _c[i].kind != C_SETUP) continue;   /* an open window takes the mouse */
-      if ((_c[i].kind == C_COPY || _c[i].kind == C_PASTE) && ![self padButtonsShown:_c[i].id]) continue;
+      if (((_c[i].kind >= C_COPY && _c[i].kind <= C_PASTE) || (_c[i].kind >= C_PCOPY && _c[i].kind <= C_PLOCKS)) && ![self copyButtonShown:&_c[i]]) continue;
       if (_c[i].kind == C_PAD) {
          const NSPoint o = NSMakePoint(NSMidX(_c[i].r), _c[i].r.origin.y + 49);
          if (pt.x >= _c[i].r.origin.x && pt.x < NSMaxX(_c[i].r) && pt.y >= _c[i].r.origin.y && hypot(pt.x - o.x, fmax(0, pt.y - o.y)) <= 24) return i;
@@ -1443,6 +1464,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const int i = [self hit:pt];
    if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];
    else if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
+   else if (i >= 0 && _c[i].kind == C_PAGE && _dragCtl < 0) [self selectPage:_c[i].id];
 }
 - (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -1470,7 +1492,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragCtl = i;
       if (NSPointInRect(pt, pinRect(c->id))) [self startPin:c->id at:pt loose:NO];
       break;
-   case C_PAGE:   /* past the end, or a double-click: the pattern ends with this page, as the unit's SCALE sets whole pages */
+   case C_PAGE:
+      if (e.modifierFlags & NSEventModifierFlagControl) { [self selectPage:c->id]; return; }
+      /* past the end, or a double-click: the pattern ends with this page, as the unit's SCALE sets whole pages */
       if (c->id > [self lastPage] || e.clickCount == 2) mt_ui_set_length(_p, UI_PAGE * (c->id + 1));
       [self showPage:c->id];
       _dragCtl = i;
@@ -1498,8 +1522,16 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_SWITCH: mt_ui_set(_p, c->id, [self base:c->id] >= 0.5 ? 0 : 1); break;
    case C_COPY: case C_PASTE:
       _edited |= 1u << c->id;        /* so releasing the key does not count as a tap */
-      if ([self padButtonEnabled:c]) {
+      if ([self copyButtonEnabled:c]) {
          if (c->kind == C_COPY) [self copyStep:[self stepOf:c->id]]; else [self pasteStep:[self stepOf:c->id]];
+         _flashCtl = i;
+         _flashAt = CACurrentMediaTime();
+      }
+      break;
+   case C_PCOPY: case C_PPASTE: case C_PLOCKS:
+      _edited |= [self held];
+      if ([self copyButtonEnabled:c]) {
+         if (c->kind == C_PCOPY) mt_ui_copy_page(_p, _page); else mt_ui_paste_page(_p, _page, c->kind == C_PLOCKS);
          _flashCtl = i;
          _flashAt = CACurrentMediaTime();
       }

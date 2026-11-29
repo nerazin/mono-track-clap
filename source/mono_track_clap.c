@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.2", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.10.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -1443,6 +1443,28 @@ void mt_ui_set_length(const clap_plugin_t *p, int length) {
       old = to;
    }
    mt_ui_pattern_changed(p, "Length");
+}
+/* TRACK PAGE COPY and its paste (0x236672, 0x23b892): all sixteen steps of a page, past the length too, with their trigs and
+ * every lock, a trigless step's too. The paste clears the page first, so nothing of what was there stays. Only the locks
+ * is the plug-in's own. */
+bool mt_ui_page_empty(const clap_plugin_t *p, int page) { return page_empty(p->plugin_data, page); }
+void mt_ui_copy_page(const clap_plugin_t *p, int page) {
+   Plugin *s = p->plugin_data;
+   s->ui.page_full = 1;
+   s->ui.page_trig = (uint16_t)(atomic_load_explicit(&s->ui.trig, memory_order_relaxed) >> (16 * page));
+   for (int t = 0; t < UI_PAGE; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) s->ui.page_lock[t][i] = atomic_load_explicit(&s->ui.lock[16 * page + t][i], memory_order_relaxed);
+}
+void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only) {
+   Plugin *s = p->plugin_data;
+   if (!s->ui.page_full) return;
+   for (int t = 0; t < UI_PAGE; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&s->ui.lock[16 * page + t][i], s->ui.page_lock[t][i], memory_order_relaxed);
+   if (!locks_only) {
+      const uint64_t trig = atomic_load_explicit(&s->ui.trig, memory_order_relaxed) & ~(0xffffull << (16 * page));
+      atomic_store_explicit(&s->ui.trig, trig | (uint64_t)s->ui.page_trig << (16 * page), memory_order_relaxed);
+   }
+   mt_ui_pattern_changed(p, locks_only ? "Paste Page Locks" : "Paste Page");
 }
 int mt_ui_bipolar(const clap_plugin_t *p, int id) { return bipolar(((const Plugin *)p->plugin_data)->machine, id); }
 int mt_ui_machine(const clap_plugin_t *p) { return ((const Plugin *)p->plugin_data)->machine; }

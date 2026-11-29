@@ -23,6 +23,8 @@
  *    end extends the pattern, filling each empty page it reaches as the unit does; LEN
  *    drags, and a shorter pattern sends the pads back to page 1; switching pages lets go
  *    of held trigs; the playing page's button shows the playhead
+ *  - a right-click or ctrl-click on a page selects it: CPY copies its trigs and all its locks, PST
+ *    replaces another page with them, PST LOCKS its locks only, each paste one undo step
  *  - a knob's or slider's value lights up under the mouse; a double-click on it types a
  *    new one in any of its forms (numbers, names, ratios, Hz), Enter or a click elsewhere
  *    takes it, Esc drops it, text that reads as no value beeps; while a step is held it
@@ -2438,6 +2440,326 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
       hides = hideMode = 0;
+   }
+
+   /* page copy: a right-click on a page selects it, and its CPY, PST and PST LOCKS appear */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the pages");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "page gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "page parent/show");
+      V = W.contentView.subviews.firstObject;
+      flush();
+      enum { CPY, PST, LCK };
+      const NSRect buttons[3] = {NSMakeRect(994, 325, 30, 18), NSMakeRect(1028, 325, 30, 18), NSMakeRect(1062, 325, 62, 18)};
+      const NSRect *const btn = buttons;
+      const CGFloat rowY = 359;
+      CGFloat (^px)(int) = ^CGFloat(int k) { return 1041 + 24 * k; };
+      void (^sel)(int) = ^(int k) { right(px(k), rowY); };
+      void (^page)(int) = ^(int k) { click(px(k), rowY); };
+      void (^press)(int) = ^(int b) { click(NSMidX(btn[b]), NSMidY(btn[b])); };
+      int (^shown)(void) = ^int { return [[V valueForKey:@"_page"] intValue]; };
+      BOOL (^selected)(void) = ^BOOL { return [[V valueForKey:@"_pageSel"] boolValue]; };
+      void (^load)(Buf) = ^(Buf b) {
+         b.pos = 0;
+         clap_istream_t is = {&b, r};
+         CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is), "load");
+         pump();
+      };
+      /* a pattern with every page different: trigs, locks on trigs and trigless locks, on every one of the 56 */
+      Buf full = save();
+      srand(7);
+      for (int t = 0; t < UI_STEPS; ++t)
+         for (int i = 0; i < UI_LOCKS; ++i) full.d[LOCKS + t * UI_LOCKS + i] = rand() % 3 ? 0xff : (uint8_t)(rand() % 5);
+      for (int b = 0; b < 8; ++b) full.d[PAT + b] = (uint8_t)(rand() >> 5);
+      full.d[PAT + 8] = 64;
+      /* the pattern as it should be after page a's contents went onto page b */
+      Buf (^pasted)(Buf, Buf, int, int, BOOL) = ^Buf(Buf now, Buf from, int a, int b, BOOL locksOnly) {
+         memcpy(now.d + LOCKS + 16 * b * UI_LOCKS, from.d + LOCKS + 16 * a * UI_LOCKS, 16 * UI_LOCKS);
+         if (!locksOnly) memcpy(now.d + PAT + 2 * b, from.d + PAT + 2 * a, 2);
+         return now;
+      };
+      void (^is)(Buf, const char *) = ^(Buf want, const char *what) {
+         const Buf got = save();
+         for (uint64_t i = 0; i < got.n; ++i) CHECK(got.d[i] == want.d[i], "%s: byte %llu is %d, not %d", what, (unsigned long long)i, got.d[i], want.d[i]);
+      };
+      load(full);
+      undoSteps = undoCancels = dirties = begins = values = rescans = 0;
+
+      /* nothing there until a page is selected */
+      for (int b = 0; b < 3; ++b) {
+         CHECK(!brightIn(btn[b]), "button %d is drawn with no page selected", b);
+         press(b);
+      }
+      is(full, "a press where the buttons would be");
+      sel(1);
+      CHECK(selected() && shown() == 1, "a right-click selects and shows the page: %d, page %d", selected(), shown());
+      const int grayPst = brightIn(btn[PST]), grayLck = brightIn(btn[LCK]), litCpy = brightIn(btn[CPY]);
+      CHECK(litCpy > 30 && grayPst < litCpy && !undoSteps, "CPY is lit, PST gray: %d %d", litCpy, grayPst);
+      CHECK(amber(NSMakeRect(px(1) - 11, 346, 22, 26)) > 100 && !amber(NSMakeRect(px(0) - 11, 346, 22, 26)), "the selected page's button is not amber");
+      press(PST);
+      press(LCK);
+      is(full, "a paste with nothing copied");
+      CHECK(!undoSteps, "a step for it");
+      shot(dir, "25_page_selected");
+      /* copying changes nothing; then the pastes are there */
+      press(CPY);
+      is(full, "copying");
+      CHECK(!undoSteps && brightIn(btn[PST]) > grayPst + 20 && brightIn(btn[LCK]) > grayLck + 20, "PST lit after CPY: %d, %d", brightIn(btn[PST]), brightIn(btn[LCK]));
+      /* a left click shows another page, which the buttons are then for */
+      page(3);
+      CHECK(selected() && shown() == 3 && length() == 64, "page 4: selected %d, page %d", selected(), shown());
+      press(PST);
+      Buf now = pasted(full, full, 1, 3, NO);
+      is(now, "page 2 onto page 4");
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Paste Page") && !undoOpen && !dirties && !begins && !rescans, "one undo step: %d, %s", undoSteps, undoName);
+      CHECK(!memcmp(made.d, now.d, now.n), "and it holds the paste");
+      /* the same copy again, elsewhere */
+      page(0);
+      press(PST);
+      now = pasted(now, full, 1, 0, NO);
+      is(now, "page 2 onto page 1 too");
+      /* onto itself it is itself */
+      page(1);
+      press(PST);
+      is(now, "page 2 onto itself");
+      /* the locks alone: the trigs there stay */
+      load(full);
+      page(2);
+      undoSteps = 0;
+      press(LCK);
+      now = pasted(full, full, 1, 2, YES);
+      is(now, "page 2's locks onto page 3");
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Paste Page Locks"), "its step: %d, %s", undoSteps, undoName);
+      /* what was copied stays copied when the page changes */
+      Buf empty = full;
+      memset(empty.d + PAT, 0, 8);
+      memset(empty.d + LOCKS, 0xff, UI_STEPS * UI_LOCKS);
+      load(empty);
+      page(2);
+      press(PST);
+      is(pasted(empty, full, 1, 2, NO), "the copy of a page since changed");
+      /* every page onto every other */
+      for (int a = 0; a < 4; ++a)
+         for (int b = 0; b < 4; ++b) {
+            load(full);
+            page(a);
+            press(CPY);
+            page(b);
+            press(PST);
+            is(pasted(full, full, a, b, NO), "each page onto each");
+         }
+      /* an empty page has nothing to copy, with one trig or one lock it has, past the length too */
+      load(empty);
+      page(0);
+      press(CPY);
+      page(1);
+      press(PST);
+      is(pasted(empty, full, 3, 1, NO), "an empty page's CPY replaced the copy");
+      for (int one = 0; one < 2; ++one) {
+         Buf b = empty;
+         if (one) b.d[LOCKS + 31 * UI_LOCKS + 55] = 9; else b.d[PAT + 3] = 0x80;   /* step 32's */
+         b.d[PAT + 8] = 20;
+         load(b);
+         page(1);
+         press(CPY);
+         load(full);
+         page(0);
+         press(PST);
+         is(pasted(full, b, 1, 0, NO), one ? "one trigless lock past the length" : "one trig past the length");
+      }
+      /* steps past the length are pasted too, and the length stays */
+      {
+         Buf b = full;
+         b.d[PAT + 8] = 20;
+         load(b);
+         page(0);
+         press(CPY);
+         page(1);
+         press(PST);
+         is(pasted(b, b, 0, 1, NO), "onto a page half past the length");
+         CHECK(length() == 20, "LEN %d", length());
+      }
+      /* a page past the end is not there: a right-click does nothing, a click extends the pattern and shows it */
+      {
+         Buf b = full;
+         b.d[PAT + 8] = 16;
+         load(b);
+         sel(0);   /* lets go */
+         CHECK(!selected(), "a right-click on the selected page lets it go");
+         sel(2);
+         CHECK(!selected() && shown() == 0 && length() == 16, "a right-click past the end: %d, page %d, LEN %d", selected(), shown(), length());
+         sel(0);
+         press(CPY);
+         sel(3);
+         CHECK(selected() && shown() == 0 && length() == 16, "and with a page selected: %d, page %d", selected(), shown());
+         page(1);
+         CHECK(selected() && shown() == 1 && length() == 32, "a click extends it: page %d, LEN %d", shown(), length());
+         b.d[PAT + 8] = 32;
+         press(PST);
+         is(pasted(b, b, 0, 1, NO), "pasted onto a page just added");
+      }
+      /* a shorter pattern: the pads are back on page 1, and so are the buttons */
+      load(full);
+      page(3);
+      {
+         Buf b = full;
+         b.d[PAT + 8] = 10;
+         load(b);
+         CHECK(shown() == 0 && selected(), "a shorter pattern: page %d", shown());
+      }
+      /* another page's right-click moves the selection; ctrl-click is a right-click */
+      load(full);
+      sel(2);
+      CHECK(selected() && shown() == 2, "moved to page 3: %d, page %d", selected(), shown());
+      sel(2);
+      CHECK(!selected() && shown() == 2 && !brightIn(btn[CPY]) && !amber(NSMakeRect(px(2) - 11, 346, 22, 26)), "let go: page %d", shown());
+      mouse(NSEventTypeLeftMouseDown, px(1), rowY, NSEventModifierFlagControl, 1);
+      mouse(NSEventTypeLeftMouseDragged, px(3), rowY, NSEventModifierFlagControl, 1);
+      mouse(NSEventTypeLeftMouseUp, px(3), rowY, NSEventModifierFlagControl, 1);
+      pump();
+      CHECK(selected() && shown() == 1 && length() == 64, "ctrl-click: %d, page %d", selected(), shown());
+      mouse(NSEventTypeLeftMouseDown, px(1), rowY, NSEventModifierFlagControl, 2);   /* no double-click's length */
+      mouse(NSEventTypeLeftMouseUp, px(1), rowY, NSEventModifierFlagControl, 2);
+      pump();
+      CHECK(!selected() && length() == 64, "a ctrl-double-click: LEN %d", length());
+      /* not while something is held by the left button */
+      mouse(NSEventTypeLeftMouseDown, kx(1, 5), ky(5), 0, 1);
+      sel(1);
+      CHECK(!selected(), "selected while a knob is held");
+      mouse(NSEventTypeLeftMouseUp, kx(1, 5), ky(5), 0, 1);
+      /* nor under a setup window */
+      click(1288, 12 + 53 + 29);
+      sel(1);
+      CHECK(!selected(), "selected under a setup window");
+      sel(0);
+      click(1288, 12 + 53 + 29);
+      CHECK([[V valueForKey:@"_setup"] intValue] == -1, "the setup window");
+      /* the buttons are redrawn by themselves: when a page is selected, when there is something to copy, and after a press */
+      sel(1);
+      load(empty);
+      page(1);
+      ndirty = 0;
+      pump();
+      click(padx(3), PADY);
+      CHECK(redrawn(NSMidX(btn[CPY]), NSMidY(btn[CPY])) && trigs() == 1ull << 19, "the first trig leaves CPY gray");
+      pump();
+      ndirty = 0;
+      press(CPY);
+      CHECK(redrawn(NSMidX(btn[CPY]), NSMidY(btn[CPY])), "CPY does not light up when pressed");
+      sel(1);
+      pump();
+      ndirty = 0;
+      sel(1);
+      CHECK(redrawn(NSMidX(btn[PST]), NSMidY(btn[PST])) && redrawn(px(1), rowY), "selecting the page shown is not drawn");
+      /* a trig held by its key while a paste is pressed: letting it go is no tap */
+      load(full);
+      const uint64_t before = trigs();
+      page(1);
+      press(CPY);
+      page(2);
+      key(NSEventTypeKeyDown, 18);
+      press(PST);
+      key(NSEventTypeKeyUp, 18);
+      pump();
+      CHECK(trigs() == ((before & ~(0xffffull << 32)) | (before >> 16 & 0xffff) << 32), "the key's release toggled a trig");
+      /* the step's own copy is another one */
+      load(full);
+      page(0);
+      right(padx(1), PADY);
+      clickButton(1, NO);
+      right(padx(1), PADY);
+      page(2);
+      press(PST);
+      is(pasted(full, full, 1, 2, NO), "a step's CPY replaced the page's");
+      load(full);
+      clickButton(6, YES);
+      is(full, "a step's PST with no trig selected");
+      /* a press beside the buttons, or on one with the wrong mouse button, pastes nothing */
+      load(full);
+      undoSteps = 0;
+      click(NSMaxX(btn[PST]) + 2, NSMidY(btn[PST]));
+      right(NSMidX(btn[PST]), NSMidY(btn[PST]));
+      is(full, "beside the buttons");
+      /* Esc lets go of latched trigs, then of the page, then closes */
+      {
+         NSEvent *const escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                                characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+         BOOL (^esc)(void) = ^BOOL { const BOOL took = ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape]; pump(); return took; };
+         hides = 0;
+         hideMode = 1;
+         right(padx(4), PADY);
+         CHECK(selected() && esc() && selected() && ![[V valueForKey:@"_heldLatch"] intValue] && !hides, "Esc lets go of the trigs first");
+         CHECK(esc() && !selected() && !hides, "then of the page: %d requests", hides);
+         CHECK(esc() && hides == 1, "then closes");
+         hides = hideMode = 0;
+      }
+      /* the pin goes first too, and takes no page meanwhile */
+      page(0);
+      right(983, 22);
+      sel(1);
+      CHECK(!selected() && shown() == 0 && [[V valueForKey:@"_pin"] intValue] == -1, "a right-click while a pin hangs: %d", selected());
+      /* hidden, it is let go; the copy stays */
+      sel(1);
+      press(CPY);
+      g->hide(P);
+      CHECK(!selected(), "selected while hidden");
+      g->show(P);
+      pump();
+      sel(3);
+      press(PST);
+      is(pasted(full, full, 1, 3, NO), "the copy after hiding");
+      g->destroy(P);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "the editor again");
+      V = W.contentView.subviews.firstObject;
+      load(full);
+      CHECK(!selected(), "a new editor has no page selected");
+      sel(0);
+      press(PST);
+      is(pasted(full, full, 1, 0, NO), "the copy in a new editor");
+      /* it is not part of the state */
+      const Buf a = save();
+      press(CPY);
+      const Buf b = save();
+      CHECK(!memcmp(a.d, b.d, a.n), "a copy is saved");
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+
+      /* a new instance has nothing copied; a host without undo is told the state changed */
+      P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the pages");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw2 = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw2) && g->show(P), "page gui");
+      V = W.contentView.subviews.firstObject;
+      load(full);
+      sel(0);
+      press(PST);
+      is(full, "another instance's copy");
+      press(CPY);
+      right(padx(3), PADY);
+      clickButton(3, YES);
+      is(full, "the page's CPY enabled a step's PST");
+      right(padx(3), PADY);
+      page(1);
+      dirties = 0;
+      press(PST);
+      is(pasted(full, full, 0, 1, NO), "in a host without undo");
+      CHECK(dirties == 1, "it is told %d times", dirties);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
    }
 
    /* every machine's title */

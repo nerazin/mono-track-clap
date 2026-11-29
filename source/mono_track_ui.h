@@ -37,6 +37,9 @@ typedef struct {
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
    int clip_full, clip_trig;
    int8_t clip_lock[UI_LOCKS];
+   int page_full;                   /* and the copied page */
+   uint16_t page_trig;
+   int8_t page_lock[UI_PAGE][UI_LOCKS];
    /* an LFO's pin on its way to a knob, main thread only: what is heard meanwhile is not saved */
    int pin;                         /* the LFO, or -1 */
    int pin_kit[2];                  /* PAGE and DEST as it was, */
@@ -59,6 +62,9 @@ bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor
 void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, bool brief, char *out, uint32_t cap);   /* an LFO's cycle as a note value */
 bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult);   /* the SPD and MULT nearest to a typed one */
 void mt_ui_set_length(const clap_plugin_t *p, int length);   /* fills pages it reaches, as the unit does */
+bool mt_ui_page_empty(const clap_plugin_t *p, int page);   /* no trig and no lock on it, past the length too */
+void mt_ui_copy_page(const clap_plugin_t *p, int page);
+void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only);   /* locks_only: the trigs stay */
 int mt_ui_bipolar(const clap_plugin_t *p, int id);
 int mt_ui_unused(const clap_plugin_t *p, int id);
 int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */

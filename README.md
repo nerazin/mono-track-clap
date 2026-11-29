@@ -98,7 +98,7 @@ at most 200 lines per process. Before 0.8.1, a missing font closed Bitwig's plug
 then returns no font for a few milliseconds, so since 0.8.6 the editor asks for each font once and keeps it; until then a
 skipped text could stay blank.
 
-Each edit of the pattern (a trig, a lock, CLR LOCKS, PST, SPEED, LEN) is a named step in the
+Each edit of the pattern (a trig, a lock, CLR LOCKS, PST, PST LOCKS, SPEED, LEN) is a named step in the
 host's undo list (CLAP's `clap.undo/4`, with a state snapshot), and a drag or a scroll is one step.
 The pattern is not made of parameters, so a host that rebuilds a plug-in from its undo history
 needs these steps. Bitwig does that after its plug-in host crashes. Before 0.8.1 the editor only marked the state dirty,
@@ -167,7 +167,7 @@ filter envelope and the LFOs, and ends locks.
 | **CLR LOCKS** | Remove all locks from the held steps |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
 | **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus; off, every key but Esc stays with the host. |
-| **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
+| **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else let go of a selected page, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
 TRK tabs. Each opens a small window over the LFO page with two rows of **PAGE**,
@@ -195,6 +195,13 @@ A pattern has 2 to 64 steps in pages of 16, and the pads show one page.
 | Click page **1** to **4** | Show that page on the pads. A page past the end extends the pattern to the end of that page, as the unit's SCALE setting does. |
 | Press a page and slide across the others | Show each page under the pointer, as the LFO tabs do. The slide only reaches pages the pattern has; it never extends it. |
 | Double-click page **1** to **4** | End the pattern with that page: 16, 32, 48 or 64 steps. The steps after it stay, dimmed. |
+| Right-click or ctrl-click page **1** to **4** | Show and select that page: its button turns amber, and **CPY**, **PST** and **PST LOCKS** appear above the pages. They are for the page shown, so a click on another page moves them there. Do it again to let go, or press Esc, or close the window. A page past the end cannot be selected; a click extends the pattern first. |
+| **CPY** | Copy the page, as the unit's TRACK PAGE COPY does: all 16 steps, past the pattern's end too, their trigs and all their locks, a trigless step's included. Gray on a page with nothing on it. |
+| **PST** | Replace the page shown with the copy: nothing that was on it stays. One undo step. |
+| **PST LOCKS** | Replace only its locks and leave its trigs. One undo step. Not on the unit. |
+
+A page's copy and a step's copy are kept apart. Like the step's, the page's copy lasts while the plug-in is loaded and is
+not saved with the project. A page is 16 steps: one bar only at 1X, half a bar at 2X, one and a half at 3/4X.
 
 When the pattern grows onto a page that holds nothing, that page is filled from a
 lower one, as on the unit: page 2 from page 1, page 3 from page 1, page 4 from
@@ -410,7 +417,7 @@ the module ASSIGN, but on no remote-control page.
 - **The sequencer plays no notes.** Trigs and locks act on notes from MIDI. On
   the unit a trig also plays its own note, and MIDI notes do not end locks (turn
   NOTE ENDS off for that). Not included: step pitch, note-off trigs, separate
-  AMP/FILT/LFO trig tracks per step, swing, slide, page copy, paste and clear,
+  AMP/FILT/LFO trig tracks per step, swing, slide, page clear,
   rotating trigs, song mode's offset and length per row, the arpeggiator, MULTI
   TRIG transpose, and KIT ASSIGN's joystick tabs other than pitch bend (the
   vertical axis, MIRR, their second rows).
@@ -419,6 +426,9 @@ the module ASSIGN, but on no remote-control page.
   start of the song.
 - **Removing a trig keeps its locks** (the step turns green), where the unit
   clears them. Use CLR LOCKS. A hold on an empty step does not add a trig.
+- **Page copy** copies no pitches, swing or slide, since there are none. The unit lets an empty page be copied,
+  and its paste clears the page when nothing was copied; here CPY and PST are gray then. The unit
+  keeps at most 62 lock slots in a pattern over its six tracks, and a paste past that loses locks; here none are lost.
 - **SRR just after it is turned down.** The firmware's SRR then reads memory
   belonging to other stages and, on the unit, partly to other tracks. The
   plug-in reads those words as 0. In a stress test with SRR jumping at random,
@@ -447,6 +457,7 @@ the module ASSIGN, but on no remote-control page.
 | The playhead with length and speed changing at random (which step runs at each clock, and the counter's state) | the main OS's clock routine, the same way | 1.6 M clocks, 345,104 steps, 64,254 changes | 0 differ |
 | Which page a longer length fills, and from where | the main OS's length setter | 160,000 lengths, 29,821 fills | 0 differ |
 | The page fill: trigs ORed in, locks copied | the main OS's page copy | 3,200 copies | 0 differ |
+| CPY and PST of a page (the plug-in's own code) | the main OS's TRACK PAGE COPY and its paste, on random patterns | 20,000 patterns, 40,000 copies, 80,104 pastes, 48,361 of them reaching past the length | 0 differ |
 | KIT ASSIGN's VEL and KEY rows: the setter, the note-on's controllers, the undo and the apply each frame | the main OS's own code in a 68020 emulator | 400,000 frames, 8,105 row edits, 19,952 notes | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 | FM+ DYN's 1FRQ and 2FRQ texts | the main OS's display strings | 256 values | 0 differ |
@@ -468,7 +479,7 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The FX plug-ins, the 64-step pattern, the VEL and KEY SETUP windows, typed
-  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc, the dot at a locked knob's stored value and the LFO pin taken by a right-click have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -511,7 +522,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click,
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, copies every page onto every other,
 and reads and types the LFO cycles. `test_core` also checks the rule they rest on: at every SPD and MULT, at six
 tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
