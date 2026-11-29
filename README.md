@@ -191,7 +191,9 @@ in place of the unit's rapid flash. A white line marks the playing step.
 playback, and fades.
 
 **While a trig is held**, its locked knobs get an inverted amber label, like the
-unit's inverted LCD field, and show the locked value. All other knobs dim. The
+unit's inverted LCD field, and show the locked value. A faint dot near the knob's
+centre marks the stored value, so you see how far the lock moves away from it. All
+other knobs dim. The
 section titles and LFO tabs count the locks they hold.
 
 **MIDI TRIGS** (SYN, FILT, LFO, all on by default) choose what a MIDI note trigs:
@@ -423,7 +425,7 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The FX plug-ins, the 64-step pattern, the VEL and KEY SETUP windows, typed
-  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles and Esc have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.

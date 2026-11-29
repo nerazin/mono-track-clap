@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_8_6
+#define MTEditorView MonoTrackEditorView_0_8_7
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -541,6 +541,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       arc(g, o, r + 7, from, fe, 2, C(MOD, 1));
       dot(g, o, r + 7, fe, 2.5, C(MOD, 1));
    }
+   if (lit) dot(g, o, 8, [self fraction:ident value:[self base:ident]], 2, C(VALUE, 0.5));   /* the stored value, which the lock hides */
    const double a = knobAngle(fb);
    CGContextSetStrokeColorWithColor(g, (lit ? C(LOCK, 1) : C(VALUE, 1)).CGColor);
    CGContextSetLineWidth(g, 2.2);
@@ -1020,7 +1021,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
       const double b = [self shown:ident];
-      h = mix(mix(mix(h, ident), b), [self effective:ident shown:b]);
+      h = mix(mix(mix(mix(h, ident), b), [self base:ident]), [self effective:ident shown:b]);
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */

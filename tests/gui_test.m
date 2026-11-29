@@ -2,6 +2,7 @@
  * with real AppKit events. usage: gui_test "build/Mono Track.clap" [snapshot-dir]
  *  - trigs: a click toggles; a long press does not; right-click and ctrl-click
  *    latch a hold; a drag on a knob then writes a lock, not the kit value
+ *  - a held step's locked knob has a faint dot at the stored value, which follows the host's changes
  *  - clicking a knob while holding locks / unlocks it; CLR LOCKS clears the step
  *  - VEL and KEY SETUP open KIT ASSIGN's rows in windows that take the mouse while open
  *  - KEYBOARD CAPTURE is on in every new editor and survives a hide: 12345678qwertyui hold
@@ -299,6 +300,14 @@ static int brightIn(NSRect r) {
       }
    return n;
 }
+/* Whether knob k of section s has the stored value's faint dot at a value 0..127. A little off the
+ * value's line, where a needle pointing there, which is thinner, leaves the panel's colour. */
+static BOOL ghost(int s, int k, double v) {
+   int c[3];
+   const double a = (135 + 270 * v / 127) * M_PI / 180;
+   pixel(kx(s, k) + 8 * cos(a) - 1.5 * sin(a), ky(k) + 8 * sin(a) + 1.5 * cos(a), c);
+   return c[0] > 80 && c[0] < 180 && abs(c[0] - c[2]) < 30;   /* half of the needle's white, on the panel */
+}
 static NSRect padButton(int i, BOOL paste) { return NSMakeRect(padx(i) + (paste ? 1 : -26), 364, 25, 20); }
 static void clickButton(int i, BOOL paste) { const NSRect b = padButton(i, paste); click(NSMidX(b), NSMidY(b)); }
 static BOOL sameStep(int a, int b) {
@@ -484,6 +493,22 @@ int main(int argc, char **argv) {
    drag(kx(4, 5), ky(5), -25);
    CHECK(lockv(4, P_LFO + 8 + 5) > 64, "LFO2 SPD lock: %d", lockv(4, P_LFO + 8 + 5));
    shot(dir, "2_held_step");
+   /* a locked knob keeps the stored value in sight, and follows it when the host moves it */
+   CHECK(ghost(2, 1, before) && !ghost(2, 1, lockv(4, filtW)), "FILT WDTH: the dot is not at the stored value %g", before);
+   setp(P_LFO + 8 + 5, 20);
+   CHECK(ghost(4, 5, 20) && !ghost(4, 5, 64), "LFO2 SPD's dot");
+   setp(P_LFO + 8 + 5, 64);
+   CHECK(ghost(1, 5, val(P_AMP + 5)), "AMP VOL, locked at its value: the dot shows behind the needle");
+   CHECK(!ghost(2, 0, val(P_FILT)) && !ghost(4, 4, val(P_LFO + 8 + 4)), "a dot on a knob with no lock");
+   pump();
+   ndirty = 0;
+   pump();
+   CHECK(!redrawn(kx(2, 1), ky(1)), "redrawn with nothing moved");
+   setp(filtW, before - 40);
+   pump();
+   CHECK(redrawn(kx(2, 1), ky(1)) && ghost(2, 1, before - 40) && !ghost(2, 1, before), "the dot stays when the stored value moves");
+   setp(filtW, before);
+   pump();
    /* several trigs held at once take the same edit */
    right(padx(9), PADY);
    drag(kx(3, 2), ky(2), -40);
@@ -498,6 +523,7 @@ int main(int argc, char **argv) {
    flush();
    CHECK(val(P_FILT + 2) > v0 && lockv(4, P_FILT + 2) == -1, "released hold");
    CHECK(begins == 1 && ends == 1 && values >= 1, "one gesture: %d %d %d", begins, ends, values);
+   CHECK(!ghost(2, 1, before) && !ghost(4, 5, val(P_LFO + 8 + 5)), "a dot with no step held");
    shot(dir, "3_steps");
 
    /* ctrl-click latches too; CLR LOCKS clears only the held step */
@@ -1189,6 +1215,13 @@ int main(int argc, char **argv) {
       dbl(kx(1, 6), vy(6));
       type("+10", enter);
       CHECK(lockv(3, pan) == 74 && val(pan) == 64, "typed lock %d, kit %g", lockv(3, pan), val(pan));
+      dbl(kx(1, 6), vy(6));
+      type("+40", NULL);
+      type("+40", enter);
+      CHECK(lockv(3, pan) == 104 && ghost(1, 6, 64) && !ghost(1, 6, 104), "a typed lock's dot: lock %d", lockv(3, pan));
+      setp(pan, 20);
+      CHECK(ghost(1, 6, 20), "the typed lock's dot does not follow the kit value");
+      setp(pan, 64);
       click(kx(1, 6), ky(6));   /* the unit's unlock */
       right(padx(3), PADY);
       CHECK(lockv(3, pan) == -1, "unlocked");
