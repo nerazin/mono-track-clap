@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_10_0
+#define MTEditorView MonoTrackEditorView_0_10_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -1372,7 +1372,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self closeField:2];
       _tab = _c[i].id;
       [self startPin:_tab at:pt loose:YES];
-      [self.window makeKeyWindow];   /* for Esc */
    }
    [self tick:nil];
 }
@@ -1459,7 +1458,17 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    }
 }
 
+/* macOS selects the window under a left click, ctrl-click included, and makes its app the active one; under a right
+ * click it does neither, and the keys (Esc, KEYBOARD CAPTURE) stay with Bitwig, whose plug-in windows are another app's. */
+- (void)selectWindow {
+   if (!NSApp.isActive) {
+      if (@available(macOS 14.0, *)) [NSApp activate];
+      else [NSApp activateIgnoringOtherApps:YES];
+   }
+   if (!self.window.isKeyWindow) [self.window makeKeyAndOrderFront:nil];
+}
 - (void)rightMouseDown:(NSEvent *)e {
+   [self selectWindow];
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    const int i = [self hit:pt];
    if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];

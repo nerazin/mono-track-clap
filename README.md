@@ -166,7 +166,7 @@ filter envelope and the LFOs, and ends locks.
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS** | Remove all locks from the held steps |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
-| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus; off, every key but Esc stays with the host. |
+| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. |
 | **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else let go of a selected page, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
@@ -522,7 +522,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, copies every page onto every other,
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other,
 and reads and types the LFO cycles. `test_core` also checks the rule they rest on: at every SPD and MULT, at six
 tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the

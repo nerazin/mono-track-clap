@@ -39,6 +39,7 @@
  *    the editor closes, it is as before; while a step is held it writes that step's locks; the
  *    pointer is a closed hand meanwhile; a right-click or ctrl-click takes it with no button held, until a
  *    press on a knob, another right-click or Esc; what only hovers is not saved, and a state loaded under it stays
+ *  - a right-click anywhere in the editor selects its window, and makes the app active where it is not
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
  *  - Esc drops a value being typed, else closes a setup window, else lets go of every latched
@@ -383,6 +384,12 @@ int main(int argc, char **argv) {
    CHECK(!system(logs) && !setenv("HOME", home, 1), "the test's HOME");
    [NSApplication sharedApplication];
    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];   /* never takes focus or shows on screen */
+   __block int activates = 0, fronts = 0;   /* so what would take it is counted, not done */
+   if (@available(macOS 14.0, *))
+      method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(activate)), imp_implementationWithBlock(^(id a) { (void)a; ++activates; }));
+   method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(activateIgnoringOtherApps:)),
+                            imp_implementationWithBlock(^(id a, BOOL on) { (void)a; activates += on; }));
+   method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), imp_implementationWithBlock(^(id w, id s) { (void)s; fronts += w == W; }));
    char path[1024];
    snprintf(path, sizeof path, "%s/Contents/MacOS/Mono Track", argv[1]);
    void *lib = dlopen(path, RTLD_NOW);
@@ -2086,21 +2093,43 @@ int main(int argc, char **argv) {
                                              characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
       BOOL (^esc)(void) = ^BOOL { const BOOL took = ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape]; pump(); return took; };
       void (^reset)(void) = ^{ for (int l = 0; l < 3; ++l) { setp(PAGE + 8 * l, 0); setp(DEST + 8 * l, 4); } flush(); undoSteps = undoCancels = begins = ends = values = rescans = dirties = hides = 0; };
-      Method mk = class_getInstanceMethod(NSWindow.class, @selector(makeKeyWindow));
-      void (*realKey)(id, SEL) = (void *)method_getImplementation(mk);
-      __block int keyed = 0;
-      method_setImplementation(mk, imp_implementationWithBlock(^(id w) { ++keyed; realKey(w, @selector(makeKeyWindow)); }));
       NSCursor *const shut = NSCursor.closedHandCursor, *const arrow = NSCursor.arrowCursor;
       const NSRect all = NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H);
       const uint64_t rest = rectHash(all);
       reset();
 
+      /* any right-click selects the window, the second of two that undo each other as well; a ctrl-click is a left click, macOS's to handle */
+      {
+         Method isActive = class_getInstanceMethod(NSApplication.class, @selector(isActive)), isKey = class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow));
+         __block BOOL active, key;
+         IMP wasActive = method_setImplementation(isActive, imp_implementationWithBlock(^BOOL(id a) { (void)a; return active; }));
+         IMP wasKey = method_setImplementation(isKey, imp_implementationWithBlock(^BOOL(id w) { return w == W && key; }));
+         const NSPoint spots[] = {{983, 22}, {padx(4), PADY}, {1041, SCALEY}, {kx(2, 0), ky(0)}, {4, 300}};
+         for (int s = 0; s < 5; ++s)
+            for (int had = 0; had < 8; ++had) {   /* twice each: not selected, the app active, both, the window's own idea only */
+               active = had & 2;
+               key = had & 4;
+               activates = fronts = 0;
+               right(spots[s].x, spots[s].y);
+               CHECK(activates == !active && fronts == !key, "a right-click at %g %g, active %d, key %d: activated %d, selected %d", spots[s].x, spots[s].y, active, key, activates, fronts);
+            }
+         active = key = NO;
+         activates = fronts = 0;
+         for (int n = 0; n < 2; ++n)
+            for (int s = 0; s < 3; ++s) { mouse(NSEventTypeLeftMouseDown, spots[s].x, spots[s].y, ctrl, 1); mouse(NSEventTypeLeftMouseUp, spots[s].x, spots[s].y, ctrl, 1); pump(); }
+         CHECK(!activates && !fronts, "a ctrl-click: activated %d, selected %d", activates, fronts);
+         method_setImplementation(isActive, wasActive);
+         method_setImplementation(isKey, wasKey);
+         CHECK(pin() == -1 && ![[V valueForKey:@"_pageSel"] boolValue] && ![[V valueForKey:@"_heldLatch"] unsignedIntValue], "all undone");
+         reset();
+      }
+
       /* taken, it hangs on the mouse: no button, no gesture, no undo change kept open */
       click(976 + 76 * 2 + 40, 32);
       for (int l = 0; l < 3; ++l) {
-         keyed = 0;
+         fronts = 0;
          take(l);
-         CHECK(pin() == l && tab() == l && keyed == 1 && NSCursor.currentCursor == shut, "LFO%d taken: pin %d, tab %d, made key %d", l + 1, pin(), tab(), keyed);
+         CHECK(pin() == l && tab() == l && fronts == 1 && NSCursor.currentCursor == shut, "LFO%d taken: pin %d, tab %d, selected %d", l + 1, pin(), tab(), fronts);
          CHECK(!undoOpen && !undoSteps && !undoCancels && points(l, 0, 4), "an undo change open while it hangs");
          CHECK(esc() && pin() == -1 && !undoCancels && !hides, "Esc puts it back and closes nothing: %d requests", hides);
       }
@@ -2403,7 +2432,6 @@ int main(int argc, char **argv) {
       press(kx(2, 0), ky(0), 1);
       let(kx(2, 0), ky(0));
       CHECK(points(0, 0, 4), "pressed after hiding");
-      method_setImplementation(mk, (IMP)realKey);
       take(0);
       move(kx(2, 0), ky(0));
       g->destroy(P);
