@@ -134,6 +134,12 @@ hand while it holds the pin.
   range if the LFO was on PTCH already, else sets 2OCT. Everything the pin cannot go to is gray.
 - While a trig is held, the pin writes PAGE and DEST locks to the held steps instead. If the holds
   change, the drag ends there.
+- A right-click or ctrl-click on the ring takes the pin with no button held: it follows the pointer until you
+  click a knob or PTCH, and the press drops it there. A click anywhere else does nothing. Another right-click or
+  ctrl-click, or Esc, puts it back; on another LFO's ring it takes that pin instead. Outside the window it is over
+  nothing, and it goes on when the pointer returns, even if another window had the focus meanwhile.
+- A destination the pin only hovers over is heard but not saved: a project saved meanwhile has the old one.
+  If the host loads a state meanwhile, as an undo may, the pin is gone and the loaded PAGE and DEST stay.
 - The whole drag is one undo step, "LFO1 to FILT BASE". The host is not told of the knobs passed over,
   so they are not recorded as automation. Nor is the drop: the host reads the new PAGE and DEST, as after a preset.
 
@@ -462,7 +468,7 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The FX plug-ins, the 64-step pattern, the VEL and KEY SETUP windows, typed
-  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc, the dot at a locked knob's stored value and the LFO pin taken by a right-click have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -505,7 +511,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob,
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click,
 and reads and types the LFO cycles. `test_core` also checks the rule they rest on: at every SPD and MULT, at six
 tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the

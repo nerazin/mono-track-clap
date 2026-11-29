@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_9_1
+#define MTEditorView MonoTrackEditorView_0_9_2
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -267,12 +267,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _scrollUntil;
    NSTimeInterval _resizedAt;   /* when the host last resized it, until the size has settled; else 0 */
    NSTimeInterval _redrawAt;    /* when to draw again, after a drawing that left a text out; else 0 */
-   int _pin;            /* the LFO whose pin is being dragged, or -1 */
+   int _pin;            /* the LFO whose pin is on its way to a knob, or -1 */
+   BOOL _pinLoose;      /* by a right-click: no button is down, and a press on a knob drops it */
+   BOOL _pinPressed;    /* such a press dropped it: the second press of a double-click is not one */
    int _pinPage, _pinDest;   /* where it points now; page -1: nowhere, so as it was */
    int _pinOver;        /* the knob under it */
-   int _pinKit[2];      /* PAGE and DEST as it was, */
-   uint64_t _pinSteps;  /* or the locks of these steps, held when the drag began */
-   int8_t _pinLock[UI_STEPS][2];
    NSPoint _pinAt;
    id _refresh, _escape;
 }
@@ -667,8 +666,18 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _hover = i;
 }
 - (void)hoverAt:(NSEvent *)e { [self setHover:[self valueHit:[self convertPoint:e.locationInWindow fromView:nil]]]; }
-- (void)mouseMoved:(NSEvent *)e { [self hoverAt:e]; }
-- (void)mouseExited:(NSEvent *)e { (void)e; [self setHover:-1]; }
+- (void)mouseMoved:(NSEvent *)e {
+   if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
+   else [self hoverAt:e];
+}
+- (void)mouseExited:(NSEvent *)e {
+   (void)e;
+   [self setHover:-1];
+   if (!_pinLoose) return;
+   [self pinTo:-1 dest:0];   /* outside it is over nothing */
+   [NSCursor.arrowCursor set];
+   self.needsDisplay = YES;
+}
 
 /* ---- typing a value ------------------------------------------------------------ */
 
@@ -1259,22 +1268,23 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (_pin < 0 && NSPointInRect(_pinAt, pinRect(l))) cursor = NSCursor.openHandCursor;
    [cursor set];
 }
-- (void)startPin:(int)l at:(NSPoint)pt {
+- (void)startPin:(int)l at:(NSPoint)pt loose:(BOOL)loose {
    [self endScroll];
    [self setHover:-1];
-   _pin = l;
+   _pin = _ui->pin = l;
+   _pinLoose = loose;
    _pinPage = -1;
    _pinAt = pt;
    _dragHeld = [self held];
    _edited |= _dragHeld;   /* a key let go now is no tap */
-   _pinSteps = 0;
+   _ui->pin_steps = 0;
    for (int s = 0; s < UI_PAGE; ++s)
-      if (_dragHeld >> s & 1) _pinSteps |= 1ull << [self stepOf:s];
+      if (_dragHeld >> s & 1) _ui->pin_steps |= 1ull << [self stepOf:s];
    for (int k = 0; k < 2; ++k) {
-      _pinKit[k] = (int)lrint([self shown:P_LFO + 8 * l + k]);
-      for (int t = 0; t < UI_STEPS; ++t) _pinLock[t][k] = (int8_t)[self lockAt:t id:P_LFO + 8 * l + k];
+      _ui->pin_kit[k] = (int)lrint([self shown:P_LFO + 8 * l + k]);
+      for (int t = 0; t < UI_STEPS; ++t) _ui->pin_lock[t][k] = (int8_t)[self lockAt:t id:P_LFO + 8 * l + k];
    }
-   mt_ui_change_begin(_p);   /* ended by endPin */
+   if (!loose) mt_ui_change_begin(_p);   /* ended by letGoPin; a loose one may hang for long, and the host's undo must not */
    [self.window invalidateCursorRectsForView:self];
    [self pinCursor];
    self.needsDisplay = YES;
@@ -1286,9 +1296,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _pinDest = dest;
    for (int k = 0; k < 2; ++k) {
       const int ident = P_LFO + 8 * _pin + k, v = k ? dest : page;
-      if (!_pinSteps) mt_ui_try(_p, ident, page < 0 ? _pinKit[k] : v);
+      if (!_ui->pin_steps) mt_ui_try(_p, ident, page < 0 ? _ui->pin_kit[k] : v);
       for (int t = 0; t < UI_STEPS; ++t)
-         if (_pinSteps >> t & 1) atomic_store_explicit(&_ui->lock[t][ident], (int8_t)(page < 0 ? _pinLock[t][k] : v), memory_order_relaxed);
+         if (_ui->pin_steps >> t & 1) atomic_store_explicit(&_ui->lock[t][ident], (int8_t)(page < 0 ? _ui->pin_lock[t][k] : v), memory_order_relaxed);
    }
 }
 - (void)movePin:(NSPoint)pt {
@@ -1299,7 +1309,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _pinOver = i;
    if (c && c->kind == C_TAB) _tab = c->id;   /* so it can be dropped on another LFO's knobs */
    if (ident >= 0 && !mt_ui_unused(_p, ident)) [self pinTo:ident / 8 + 1 dest:ident % 8];   /* PAGE's list is in the knobs' order */
-   else if (NSPointInRect(pt, pitchRect())) [self pinTo:0 dest:_pinKit[0] ? (int)_info[P_LFO + 1].default_value : _pinKit[1]];   /* DEST is the range */
+   else if (NSPointInRect(pt, pitchRect())) [self pinTo:0 dest:_ui->pin_kit[0] ? (int)_info[P_LFO + 1].default_value : _ui->pin_kit[1]];   /* DEST is the range */
    else [self pinTo:-1 dest:0];
    [self pinCursor];
    self.needsDisplay = YES;
@@ -1309,21 +1319,51 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)endPin:(BOOL)keep {
    if (_pin < 0) return;
    if (!keep) [self pinTo:-1 dest:0];
-   BOOL moved = !_pinSteps && (_pinPage != _pinKit[0] || _pinDest != _pinKit[1]);
+   _ui->pin = -1;   /* the host saves the state in its undo step */
+   BOOL moved = !_ui->pin_steps && (_pinPage != _ui->pin_kit[0] || _pinDest != _ui->pin_kit[1]);
    for (int t = 0; t < UI_STEPS; ++t)
-      if (_pinSteps >> t & 1) moved |= _pinPage != _pinLock[t][0] || _pinDest != _pinLock[t][1];
+      if (_ui->pin_steps >> t & 1) moved |= _pinPage != _ui->pin_lock[t][0] || _pinDest != _ui->pin_lock[t][1];
    if (_pinPage >= 0 && moved) {
       char name[64];
-      snprintf(name, sizeof name, "%sLFO%d to %s", _pinSteps ? "Lock " : "", _pin + 1, _pinPage ? _info[8 * (_pinPage - 1) + _pinDest].name : "PTCH");
-      if (!_pinSteps) mt_ui_tried(_p);
+      snprintf(name, sizeof name, "%sLFO%d to %s", _ui->pin_steps ? "Lock " : "", _pin + 1, _pinPage ? _info[8 * (_pinPage - 1) + _pinDest].name : "PTCH");
+      if (!_ui->pin_steps) mt_ui_tried(_p);
       mt_ui_pattern_changed(_p, name);
    }
+   [self letGoPin];
+}
+- (void)letGoPin {
    mt_ui_change_end(_p);
    _tab = _pin;   /* whose DPTH is what to turn next */
-   _pin = _dragCtl = -1;
+   _pin = _ui->pin = _dragCtl = -1;
+   _pinLoose = NO;
    [self.window invalidateCursorRectsForView:self];
    [self pinCursor];
    self.needsDisplay = YES;
+}
+/* A state loaded meanwhile stays as it is: what a pin would put back is the old one's. */
+- (void)loaded { if (_pin >= 0) [self letGoPin]; }
+/* A right-click on a pin takes it without a button held. The next one puts it back, anywhere, or takes another pin instead. */
+- (void)rightPin:(NSPoint)pt {
+   const int was = _pin, i = [self hit:pt];
+   _pinAt = pt;   /* for the pointer */
+   [self endPin:NO];
+   if (i >= 0 && _c[i].kind == C_TAB && _c[i].id != was && NSPointInRect(pt, pinRect(_c[i].id))) {
+      [self closeField:2];
+      _tab = _c[i].id;
+      [self startPin:_tab at:pt loose:YES];
+      [self.window makeKeyWindow];   /* for Esc */
+   }
+   [self tick:nil];
+}
+/* A press while it is loose: on a knob it drops it there, elsewhere it does nothing. */
+- (void)pressPin:(NSEvent *)e at:(NSPoint)pt {
+   if (e.modifierFlags & NSEventModifierFlagControl) { [self rightPin:pt]; return; }
+   [self movePin:pt];
+   if (_pin < 0 || _pinPage < 0) return;
+   [self endPin:YES];
+   _pinPressed = YES;
+   [self hoverAt:e];
+   [self tick:nil];
 }
 /* What a pin cannot go to is gray; a cable goes from its tab to the mouse. */
 - (void)drawPin:(CGContextRef)g {
@@ -1399,12 +1439,20 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 
 - (void)rightMouseDown:(NSEvent *)e {
-   const int i = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
-   if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
+   const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   const int i = [self hit:pt];
+   if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];
+   else if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
+}
+- (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
+   if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
 }
 - (void)mouseDown:(NSEvent *)e {
-   [self closeField:2];   /* a click elsewhere takes what was typed */
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   if (e.clickCount > 1 && _pinPressed) return;
+   _pinPressed = NO;
+   if (_pinLoose) { [self pressPin:e at:pt]; return; }
+   [self closeField:2];   /* a click elsewhere takes what was typed */
    const int i = [self hit:pt];
    if (_setup >= 0 && i < 0 && !NSPointInRect(pt, [self setupRect:_setup])) { [self showSetup:-1]; return; }   /* a click outside closes it */
    if (i < 0) return;
@@ -1417,9 +1465,10 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragCtl = i;
       break;
    case C_TAB:
+      if (e.modifierFlags & NSEventModifierFlagControl && NSPointInRect(pt, pinRect(c->id))) { [self rightPin:pt]; return; }
       _tab = c->id;
       _dragCtl = i;
-      if (NSPointInRect(pt, pinRect(c->id))) [self startPin:c->id at:pt];
+      if (NSPointInRect(pt, pinRect(c->id))) [self startPin:c->id at:pt loose:NO];
       break;
    case C_PAGE:   /* past the end, or a double-click: the pattern ends with this page, as the unit's SCALE sets whole pages */
       if (c->id > [self lastPage] || e.clickCount == 2) mt_ui_set_length(_p, UI_PAGE * (c->id + 1));
@@ -1522,6 +1571,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)mouseUp:(NSEvent *)e {
    [self checkHolds];
+   if (_pinLoose) return;   /* its press was not on a knob */
    if (_pin >= 0) {
       [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
       [self endPin:YES];
@@ -1636,6 +1686,7 @@ void mt_gui_set_size(void *gui, uint32_t w, uint32_t h) {
    v.needsDisplay = YES;
 }
 void mt_gui_resized(void *gui) { [(__bridge MTEditorView *)gui resized]; }
+void mt_gui_loaded(void *gui) { [(__bridge MTEditorView *)gui loaded]; }
 void mt_gui_show(void *gui) {
    MTEditorView *v = (__bridge MTEditorView *)gui;
    v.hidden = NO;

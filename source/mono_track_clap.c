@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.1", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.2", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -1191,6 +1191,13 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
    for (int t = 0; t < MT_STEPS; ++t)
       for (int i = 0; i < MT_LOCKS; ++i)
          pat[10 + t * MT_LOCKS + i] = (uint8_t)atomic_load_explicit(&s->ui.lock[t][i], memory_order_relaxed);
+   for (int k = 0; k < 2 && s->ui.pin >= 0; ++k) {   /* where a pin only hovers is not saved: what it was is */
+      const int id = P_LFO + 8 * s->ui.pin + k;
+      if (!s->ui.pin_steps)
+         for (int b = 0; b < 8; ++b) buf[8 + 8 * id + b] = (uint8_t)(to_bits(s->ui.pin_kit[k]) >> (8 * b));
+      for (int t = 0; t < MT_STEPS; ++t)
+         if (s->ui.pin_steps >> t & 1) pat[10 + t * MT_LOCKS + id] = (uint8_t)s->ui.pin_lock[t][k];
+   }
    if (s->gui_w && context != CLAP_STATE_CONTEXT_FOR_PRESET) {
       uint32_t w = s->gui_w, h = s->gui_h;
       gui_fit(&w, &h);
@@ -1255,6 +1262,9 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       for (int i = 0; i < MT_LOCKS; ++i)
          atomic_store_explicit(&s->ui.lock[t][i], pat && t < steps ? (int8_t)pat[head + t * MT_LOCKS + i] : -1, memory_order_relaxed);
    atomic_store_explicit(&s->pattern_loaded, true, memory_order_relaxed);
+#ifndef MT_CHECK
+   if (s->gui) mt_gui_loaded(s->gui);
+#endif
    const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
    if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
    return true;
@@ -1517,6 +1527,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    atomic_init(&s->ui.length, 16);
    atomic_init(&s->ui.speed, 0);
    atomic_init(&s->ui.step, -1);
+   s->ui.pin = -1;
    atomic_init(&s->ui.bpm, 120);
    atomic_init(&s->ui.bar, 1);
    for (int l = 0; l < 3; ++l) {

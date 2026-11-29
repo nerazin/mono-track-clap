@@ -37,6 +37,11 @@ typedef struct {
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
    int clip_full, clip_trig;
    int8_t clip_lock[UI_LOCKS];
+   /* an LFO's pin on its way to a knob, main thread only: what is heard meanwhile is not saved */
+   int pin;                         /* the LFO, or -1 */
+   int pin_kit[2];                  /* PAGE and DEST as it was, */
+   uint64_t pin_steps;              /* or the locks of these steps, held when it was taken */
+   int8_t pin_lock[UI_STEPS][2];
 } MtUi;
 
 /* Implemented by the plug-in, called on the main thread. */
@@ -66,6 +71,7 @@ void mt_gui_destroy(void *gui);
 void mt_gui_set_parent(void *gui, void *ns_view);
 void mt_gui_set_size(void *gui, uint32_t w, uint32_t h);
 void mt_gui_resized(void *gui);   /* the host gave it a new size */
+void mt_gui_loaded(void *gui);   /* a state was loaded under it */
 void mt_gui_show(void *gui);
 void mt_gui_hide(void *gui);
 

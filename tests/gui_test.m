@@ -35,7 +35,8 @@
  *  - an LFO's pin, dragged from its tab: the knob under it is the LFO's PAGE and DEST at once, the
  *    host hearing of it only at the drop, as one undo step; dropped on nothing, or with Esc, or when
  *    the editor closes, it is as before; while a step is held it writes that step's locks; the
- *    pointer is a closed hand meanwhile
+ *    pointer is a closed hand meanwhile; a right-click or ctrl-click takes it with no button held, until a
+ *    press on a knob, another right-click or Esc; what only hovers is not saved, and a state loaded under it stays
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
  *  - Esc drops a value being typed, else closes a setup window, else lets go of every latched
@@ -67,6 +68,7 @@ static void h_flush(const clap_host_t *h) { (void)h; ++flushes; }
 static const clap_host_params_t host_params = {h_rescan, h_clear, h_flush};
 /* the host's undo: each pattern edit is a step, a drag one step; a change left open fails the test */
 static int undoOpen, undoSteps, undoCancels;
+static void saveMade(void);   /* the state as the host finds it in an undo step */
 static char undoName[64];
 static void u_begin(const clap_host_t *h) { (void)h; CHECK(!undoOpen, "begin_change twice"); undoOpen = 1; }
 static void u_cancel(const clap_host_t *h) { (void)h; CHECK(undoOpen, "cancel_change with none open"); undoOpen = 0; ++undoCancels; }
@@ -74,6 +76,7 @@ static void u_made(const clap_host_t *h, const char *name, const void *d, size_t
    (void)h; (void)d; (void)n; (void)can;
    CHECK(name && *name, "change_made without a name");
    snprintf(undoName, sizeof undoName, "%s", name);
+   saveMade();
    undoOpen = 0;
    ++undoSteps;
 }
@@ -200,8 +203,13 @@ static Buf save(void) {
    CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.n == STATE, "save");
    return b;
 }
+static Buf made;
+static void saveMade(void) { made = save(); }
+static double savedv(const Buf *b, int id) { uint64_t u = 0; double v; for (int k = 0; k < 8; ++k) u |= (uint64_t)b->d[8 + 8 * id + k] << (8 * k); memcpy(&v, &u, 8); return v; }
 static uint64_t trigs(void) { Buf b = save(); uint64_t t = 0; for (int i = 0; i < 8; ++i) t |= (uint64_t)b.d[PAT + i] << (8 * i); return t; }
 static int lockv(int step, int id) { Buf b = save(); return (int8_t)b.d[LOCKS + step * UI_LOCKS + id]; }
+/* the lock as the audio thread has it, a pin's hover included, which a saved state does not hold */
+static int heard(int step, int id) { return atomic_load(&(*(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui"))))->lock[step][id]); }
 static int length(void) { return save().d[PAT + 8]; }
 static int width(void) { Buf b = save(); return b.d[WIDTH] | b.d[WIDTH + 1] << 8; }
 static int speed(void) { return save().d[PAT + 9]; }
@@ -1829,10 +1837,11 @@ int main(int argc, char **argv) {
       right(padx(5), PADY);
       grab(1);
       over(kx(1, 5), ky(5));
-      CHECK(lockv(2, P_LFO + 8) == 2 && lockv(2, P_LFO + 9) == 5 && lockv(5, P_LFO + 8) == 2 && lockv(5, P_LFO + 9) == 5 && lockv(3, P_LFO + 8) == -1 && points(1, 0, 4),
-            "locks while over AMP VOL: %d %d", lockv(2, P_LFO + 8), lockv(2, P_LFO + 9));
+      CHECK(heard(2, P_LFO + 8) == 2 && heard(2, P_LFO + 9) == 5 && heard(5, P_LFO + 8) == 2 && heard(5, P_LFO + 9) == 5 && heard(3, P_LFO + 8) == -1 && points(1, 0, 4),
+            "locks while over AMP VOL: %d %d", heard(2, P_LFO + 8), heard(2, P_LFO + 9));
+      CHECK(lockv(2, P_LFO + 8) == -1 && lockv(5, P_LFO + 9) == -1, "a hover's locks are saved");
       over(4, 300);
-      CHECK(lockv(2, P_LFO + 8) == -1 && lockv(2, P_LFO + 9) == -1 && lockv(5, P_LFO + 9) == -1, "no lock over nothing");
+      CHECK(heard(2, P_LFO + 8) == -1 && heard(2, P_LFO + 9) == -1 && heard(5, P_LFO + 9) == -1, "no lock over nothing");
       over(kx(1, 5), ky(5));
       {
          const int steps = undoSteps, scans = rescans;
@@ -1844,7 +1853,7 @@ int main(int argc, char **argv) {
       /* locks of their own come back, each step's */
       grab(1);
       over(kx(3, 1), ky(1));
-      CHECK(lockv(2, P_LFO + 8) == 4 && lockv(2, P_LFO + 9) == 1 && lockv(5, P_LFO + 8) == 2, "a lock replaced");
+      CHECK(heard(2, P_LFO + 8) == 4 && heard(2, P_LFO + 9) == 1 && heard(5, P_LFO + 8) == 2, "a lock replaced");
       CHECK(esc() && lockv(2, P_LFO + 8) == 2 && lockv(2, P_LFO + 9) == 5 && [[V valueForKey:@"_heldLatch"] unsignedIntValue] == 1 << 2, "Esc puts the locks back, and only that");
       drop(4, 300);
       {
@@ -1859,7 +1868,7 @@ int main(int argc, char **argv) {
       setp(P_LFO + 9, 1);
       grab(1);
       over(940, 30);
-      CHECK(lockv(2, P_LFO + 8) == 0 && lockv(2, P_LFO + 9) == 4, "a lock's PTCH: %d", lockv(2, P_LFO + 9));
+      CHECK(heard(2, P_LFO + 8) == 0 && heard(2, P_LFO + 9) == 4, "a lock's PTCH: %d", heard(2, P_LFO + 9));
       drop(4, 300);
       setp(P_LFO + 9, 4);
       /* another hold in the middle ends it where it is, and the rest does nothing */
@@ -2035,6 +2044,397 @@ int main(int argc, char **argv) {
       g->destroy(P);
       V = nil;
       CHECK(points(0, 1, 0) && dirties == 1, "destroyed in a drag: %g %g", val(P_LFO), val(P_LFO + 1));
+      [W close];
+      P->destroy(P);
+      hides = hideMode = 0;
+   }
+
+   /* the LFO pin by a right-click (or ctrl-click): it follows the mouse with no button held, until a press on a knob */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the loose pin");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "loose pin gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "loose pin parent/show");
+      V = W.contentView.subviews.firstObject;
+      flush();
+      enum { PAGE = P_LFO, DEST = P_LFO + 1 };
+      const NSEventModifierFlags ctrl = NSEventModifierFlagControl;
+      NSEvent *(^event)(NSEventType, CGFloat, CGFloat) = ^NSEvent *(NSEventType t, CGFloat x, CGFloat y) {
+         return [NSEvent mouseEventWithType:t location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+      };
+      void (^take)(int) = ^(int l) { right(983 + 76 * l, 22); };
+      void (^move)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) { [V mouseMoved:event(NSEventTypeMouseMoved, x, y)]; pump(); };
+      void (^leave)(void) = ^{ [V mouseExited:event(NSEventTypeMouseMoved, -5, 100)]; pump(); };
+      void (^press)(CGFloat, CGFloat, int) = ^(CGFloat x, CGFloat y, int clicks) { mouse(NSEventTypeLeftMouseDown, x, y, 0, clicks); pump(); };
+      void (^let)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) { mouse(NSEventTypeLeftMouseUp, x, y, 0, 1); pump(); };
+      BOOL (^points)(int, int, int) = ^BOOL(int l, int page, int dest) { return val(PAGE + 8 * l) == page && val(DEST + 8 * l) == dest; };
+      int (^pin)(void) = ^int { return [[V valueForKey:@"_pin"] intValue]; };
+      int (^tab)(void) = ^int { return [[V valueForKey:@"_tab"] intValue]; };
+      unsigned (^latched)(void) = ^unsigned { return [[V valueForKey:@"_heldLatch"] unsignedIntValue]; };
+      NSTextField *(^field)(void) = ^NSTextField *(void) {
+         for (NSView *v in V.subviews) if ([v isKindOfClass:NSTextField.class]) return (NSTextField *)v;
+         return nil;
+      };
+      NSEvent *const escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                             characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+      BOOL (^esc)(void) = ^BOOL { const BOOL took = ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape]; pump(); return took; };
+      void (^reset)(void) = ^{ for (int l = 0; l < 3; ++l) { setp(PAGE + 8 * l, 0); setp(DEST + 8 * l, 4); } flush(); undoSteps = undoCancels = begins = ends = values = rescans = dirties = hides = 0; };
+      Method mk = class_getInstanceMethod(NSWindow.class, @selector(makeKeyWindow));
+      void (*realKey)(id, SEL) = (void *)method_getImplementation(mk);
+      __block int keyed = 0;
+      method_setImplementation(mk, imp_implementationWithBlock(^(id w) { ++keyed; realKey(w, @selector(makeKeyWindow)); }));
+      NSCursor *const shut = NSCursor.closedHandCursor, *const arrow = NSCursor.arrowCursor;
+      const NSRect all = NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H);
+      const uint64_t rest = rectHash(all);
+      reset();
+
+      /* taken, it hangs on the mouse: no button, no gesture, no undo change kept open */
+      click(976 + 76 * 2 + 40, 32);
+      for (int l = 0; l < 3; ++l) {
+         keyed = 0;
+         take(l);
+         CHECK(pin() == l && tab() == l && keyed == 1 && NSCursor.currentCursor == shut, "LFO%d taken: pin %d, tab %d, made key %d", l + 1, pin(), tab(), keyed);
+         CHECK(!undoOpen && !undoSteps && !undoCancels && points(l, 0, 4), "an undo change open while it hangs");
+         CHECK(esc() && pin() == -1 && !undoCancels && !hides, "Esc puts it back and closes nothing: %d requests", hides);
+      }
+      take(0);
+      mouse(NSEventTypeRightMouseUp, 983, 22, 0, 1);
+      let(983, 22);
+      CHECK(pin() == 0, "a release ended it");
+      move(kx(1, 5), ky(5));
+      CHECK(pin() == 0 && points(0, 2, 5), "over AMP VOL: %g %g", val(PAGE), val(DEST));
+      flush();
+      CHECK(!begins && !values && !rescans && !undoSteps && !undoOpen, "the host hears of a hover");
+      CHECK(blue(NSMakeRect(kx(1, 5) - 26, 250, 52, 12)) > 40 && blue(NSMakeRect(kx(1, 5) + 100, 60, 300, 180)) > 100, "no outline or cable");
+      shot(dir, "24_pin_loose");
+      move(kx(1, 5), 52 + 106 + 87);
+      CHECK([[V valueForKey:@"_hover"] intValue] == -1, "a value lights up under it");
+      /* out of the window it is over nothing; back in, it goes on */
+      [shut set];
+      leave();
+      CHECK(pin() == 0 && points(0, 0, 4) && NSCursor.currentCursor == arrow, "outside: %g %g", val(PAGE), val(DEST));
+      move(kx(3, 7), ky(7));
+      CHECK(points(0, 4, 7) && NSCursor.currentCursor == shut, "back in, over EFX DWID");
+      move(4, 300);
+      CHECK(pin() == 0 && points(0, 0, 4), "over nothing it is as before");
+
+      /* a press on a knob drops it there at once; the rest of that press twists nothing */
+      move(kx(2, 1), ky(1));
+      const double wdth = val(P_FILT + 1);
+      press(kx(2, 1), ky(1), 1);
+      flush();
+      CHECK(pin() == -1 && points(0, 3, 1) && tab() == 0, "pressed on FILT WDTH: pin %d, %g %g", pin(), val(PAGE), val(DEST));
+      CHECK(undoSteps == 1 && rescans == 1 && !undoOpen && !undoCancels && !begins && !values && !dirties && !strcmp(undoName, "LFO1 to FILT WDTH"), "one step: %d, %d rescans, %s", undoSteps, rescans, undoName);
+      CHECK(savedv(&made, PAGE) == 3 && savedv(&made, DEST) == 1, "the undo step holds the old destination: %g %g", savedv(&made, PAGE), savedv(&made, DEST));
+      for (int k = 1; k <= 4; ++k) mouse(NSEventTypeLeftMouseDragged, kx(2, 1), ky(1) - 20 * k, 0, 1);
+      let(kx(2, 1), ky(1) - 80);
+      flush();
+      CHECK(val(P_FILT + 1) == wdth && points(0, 3, 1) && !begins && !values && undoSteps == 1 && NSCursor.currentCursor == arrow, "the press's drag: %g", val(P_FILT + 1));
+      /* nor does the second press of a double-click, on the knob or on its value; a click after it is a click again */
+      setp(P_FILT + 4, 20);
+      for (int onValue = 0; onValue < 2; ++onValue) {
+         const CGFloat y = onValue ? 52 + 106 + 87 : ky(4);
+         reset();
+         take(1);
+         move(kx(2, 4), y);
+         press(kx(2, 4), y, 1);
+         let(kx(2, 4), y);
+         press(kx(2, 4), y, 2);
+         mouse(NSEventTypeLeftMouseDragged, kx(2, 4), y - 60, 0, 2);
+         let(kx(2, 4), y - 60);
+         flush();
+         CHECK(points(1, 3, 4) && val(P_FILT + 4) == 20 && !field() && !begins && undoSteps == 1, "a double-click where it dropped: ATK %g, %d gestures", val(P_FILT + 4), begins);
+      }
+      dbl(kx(2, 4), 52 + 106 + 87);
+      CHECK(field(), "a later double-click types again");
+      [(NSTextView *)field().currentEditor doCommandBySelector:@selector(cancelOperation:)];
+      pump();
+      dbl(kx(2, 4), ky(4));
+      CHECK(val(P_FILT + 4) == 0, "and resets: %g", val(P_FILT + 4));
+      /* a press anywhere else does nothing, and it hangs on */
+      reset();
+      const Buf before = save();
+      {
+         const struct { CGFloat x, y; } no[] = {
+            {1288, 12 + 24}, {1288, 12 + 53 + 29}, {1288, 12 + 53 * 2 + 29}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24}, {1288, 12 + 53 * 5 + 29}, {1288, 12 + 53 * 6 + 29},
+            {padx(0), PADY}, {966, 307}, {1094, 307}, {1174, 307}, {1174, 359}, {960, 359}, {1007, 359}, {1065, 359}, {130, 27}, {850, 27}, {250, 7}, {4, 300}, {983, 22}, {983 + 76, 22}, {976 + 40, 32}};
+         take(0);
+         for (unsigned i = 0; i < sizeof no / sizeof no[0]; ++i) {
+            move(kx(1, 2), ky(2));
+            CHECK(points(0, 2, 2), "over a knob between");
+            press(no[i].x, no[i].y, 1);
+            CHECK(pin() == 0 && points(0, 0, 4), "a press at (%g, %g): pin %d, %g %g", no[i].x, no[i].y, pin(), val(PAGE), val(DEST));
+            mouse(NSEventTypeLeftMouseDragged, no[i].x, no[i].y - 30, 0, 1);
+            let(no[i].x, no[i].y - 30);
+            CHECK(pin() == 0, "its release ended it");
+         }
+         const Buf after = save();
+         CHECK(before.n == after.n && !memcmp(before.d, after.d, before.n) && trigs() == 0, "a press beside the knobs pressed something");
+         CHECK([[V valueForKey:@"_setup"] intValue] == -1 && [[V valueForKey:@"_keys"] boolValue] && !undoSteps && !begins && !latched(), "a press pressed a button");
+         /* held down there and dragged onto a knob it still needs its own press */
+         press(4, 300, 1);
+         mouse(NSEventTypeLeftMouseDragged, kx(1, 3), ky(3), 0, 1);
+         CHECK(pin() == 0 && points(0, 2, 3), "dragged onto AMP REL");
+         let(kx(1, 3), ky(3));
+         CHECK(pin() == 0 && !undoSteps, "the release dropped it");
+         scroll(kx(1, 3), ky(3), 200, 0, 0, NO);
+         CHECK(val(P_AMP + 3) == 64 && pin() == 0, "a scroll under it");
+         esc();
+      }
+      CHECK(rectHash(all) == rest, "something of it stays drawn");
+      /* PTCH's spot and another LFO's knobs, by its tab */
+      setp(PAGE, 2);
+      setp(DEST, 5);
+      flush();
+      undoSteps = 0;
+      take(0);
+      press(940, 30, 1);
+      let(940, 30);
+      CHECK(pin() == -1 && points(0, 0, 4) && undoSteps == 1 && !strcmp(undoName, "LFO1 to PTCH"), "pressed on PTCH: %s", undoName);
+      take(0);
+      move(976 + 76 + 40, 32);
+      CHECK(tab() == 1 && pin() == 0, "LFO2's tab");
+      press(kx(4, 7), ky(7), 1);
+      let(kx(4, 7), ky(7));
+      CHECK(points(0, 6, 7) && tab() == 0 && !strcmp(undoName, "LFO1 to LFO2 DPTH"), "LFO1 on LFO2's DPTH: %g %g, %s", val(PAGE), val(DEST), undoName);
+      /* where it already was: no step */
+      undoSteps = undoCancels = rescans = 0;
+      take(0);
+      move(976 + 76 + 40, 32);
+      press(kx(4, 7), ky(7), 1);
+      let(kx(4, 7), ky(7));
+      CHECK(pin() == -1 && points(0, 6, 7) && !undoSteps && !rescans && !undoCancels, "a step for no change");
+      reset();
+
+      /* a right-click puts it back, wherever, and presses nothing; on another pin it takes that one */
+      const struct { CGFloat x, y; } back[] = {{4, 300}, {kx(1, 2), ky(2)}, {padx(4), PADY}, {983, 22}, {1288, 12 + 53 + 29}, {976 + 40, 32}, {976 + 76 + 40, 32}, {940, 30}};
+      for (unsigned i = 0; i < sizeof back / sizeof back[0]; ++i) {
+         take(0);
+         move(kx(1, 2), ky(2));
+         CHECK(points(0, 2, 2), "over AMP DEC");
+         right(back[i].x, back[i].y);
+         CHECK(pin() == -1 && points(0, 0, 4) && !undoSteps && !latched(), "a right-click at (%g, %g): pin %d, latched %x", back[i].x, back[i].y, pin(), latched());
+         CHECK(NSCursor.currentCursor == (back[i].x == 983 ? NSCursor.openHandCursor : arrow), "the pointer after a right-click at (%g, %g)", back[i].x, back[i].y);
+      }
+      take(0);
+      move(kx(1, 2), ky(2));
+      take(2);
+      CHECK(pin() == 2 && tab() == 2 && points(0, 0, 4) && points(2, 0, 4), "from LFO1's pin to LFO3's: %d", pin());
+      press(kx(1, 2), ky(2), 1);
+      let(kx(1, 2), ky(2));
+      CHECK(points(2, 2, 2) && points(0, 0, 4) && undoSteps == 1 && !strcmp(undoName, "LFO3 to AMP DEC"), "LFO3 dropped: %s", undoName);
+      reset();
+      /* the rest of the tab is no pin */
+      right(976 + 40, 32);
+      CHECK(pin() == -1, "a right-click on the tab");
+      /* ctrl-click is a right-click, for taking it and for putting it back */
+      mouse(NSEventTypeLeftMouseDown, 983 + 76, 22, ctrl, 1);
+      mouse(NSEventTypeLeftMouseDragged, 983 + 90, 60, ctrl, 1);
+      mouse(NSEventTypeLeftMouseUp, 983 + 90, 60, ctrl, 1);
+      pump();
+      CHECK(pin() == 1 && tab() == 1 && !undoOpen, "ctrl-click: pin %d", pin());
+      move(kx(0, 2), ky(2));
+      CHECK(points(1, 1, 2), "over SYN 1ENV");
+      mouse(NSEventTypeLeftMouseDown, kx(0, 2), ky(2), ctrl, 1);
+      mouse(NSEventTypeLeftMouseUp, kx(0, 2), ky(2), ctrl, 1);
+      pump();
+      CHECK(pin() == -1 && points(1, 0, 4) && !undoSteps, "ctrl-click puts it back: %g %g", val(PAGE + 8), val(DEST + 8));
+      mouse(NSEventTypeLeftMouseDown, 983, 22, ctrl, 1);
+      mouse(NSEventTypeLeftMouseUp, 983, 22, ctrl, 1);
+      press(kx(0, 2), ky(2), 1);
+      let(kx(0, 2), ky(2));
+      CHECK(points(0, 1, 2) && undoSteps == 1, "taken by ctrl-click, dropped by a click");
+      /* ctrl-click beside the pin is a click on the tab */
+      reset();
+      mouse(NSEventTypeLeftMouseDown, 976 + 76 * 2 + 40, 32, ctrl, 1);
+      mouse(NSEventTypeLeftMouseUp, 976 + 76 * 2 + 40, 32, ctrl, 1);
+      pump();
+      CHECK(pin() == -1 && tab() == 2, "ctrl-click on the tab");
+      /* moved with the right button still down */
+      mouse(NSEventTypeRightMouseDown, 983, 22, 0, 1);
+      [V rightMouseDragged:event(NSEventTypeRightMouseDragged, kx(3, 4), ky(4))];
+      pump();
+      CHECK(pin() == 0 && points(0, 4, 4), "right-dragged to EFX DSND: %g %g", val(PAGE), val(DEST));
+      mouse(NSEventTypeRightMouseUp, kx(3, 4), ky(4), 0, 1);
+      CHECK(pin() == 0, "the right release");
+      esc();
+      {
+         const Buf none_ = save();
+         [V rightMouseDragged:event(NSEventTypeRightMouseDragged, kx(3, 4), ky(4))];
+         const Buf moved = save();
+         CHECK(pin() == -1 && !memcmp(none_.d, moved.d, none_.n), "a right-drag without it");
+      }
+      /* during another press it is not taken */
+      mouse(NSEventTypeLeftMouseDown, kx(1, 5), ky(5), 0, 1);
+      take(0);
+      CHECK(pin() == -1, "taken while a knob is held");
+      mouse(NSEventTypeLeftMouseUp, kx(1, 5), ky(5), 0, 1);
+      mouse(NSEventTypeLeftMouseDown, 983, 22, 0, 1);
+      right(padx(2), PADY);
+      CHECK(pin() == -1 && latched() == 1 << 2, "a drag's right-click still latches");
+      right(padx(2), PADY);
+      let(983, 22);
+      /* under a setup window there is no pin */
+      click(1288, 12 + 53 + 29);
+      take(0);
+      CHECK(pin() == -1 && [[V valueForKey:@"_setup"] intValue] == 0, "taken under a setup window");
+      click(1288, 12 + 53 + 29);
+      /* a value being typed is taken as it starts */
+      dbl(kx(1, 6), 52 + 106 + 87);
+      CHECK(field(), "PAN's field");
+      [(NSTextView *)field().currentEditor insertText:@"7" replacementRange:((NSTextView *)field().currentEditor).selectedRange];
+      take(0);
+      CHECK(!field() && val(P_AMP + 6) == 71 && pin() == 0, "the typed value: %g", val(P_AMP + 6));
+      esc();
+      setp(P_AMP + 6, 64);
+
+      /* held steps: their locks */
+      reset();
+      right(padx(2), PADY);
+      right(padx(5), PADY);
+      take(1);
+      move(kx(1, 5), ky(5));
+      CHECK(lockv(2, PAGE + 8) == -1 && [[V valueForKey:@"_pin"] intValue] == 1, "a hover's locks are saved");
+      {
+         CHECK(heard(2, PAGE + 8) == 2 && heard(5, DEST + 8) == 5 && points(1, 0, 4), "but heard: %d %d", heard(2, PAGE + 8), heard(5, DEST + 8));
+         press(kx(1, 5), ky(5), 1);
+         let(kx(1, 5), ky(5));
+         CHECK(lockv(2, PAGE + 8) == 2 && lockv(2, DEST + 8) == 5 && lockv(5, PAGE + 8) == 2 && lockv(3, PAGE + 8) == -1 && points(1, 0, 4), "locked: %d %d", lockv(2, PAGE + 8), lockv(2, DEST + 8));
+         CHECK(undoSteps == 1 && !rescans && !strcmp(undoName, "Lock LFO2 to AMP VOL") && (int8_t)made.d[LOCKS + 2 * UI_LOCKS + PAGE + 8] == 2, "the locks' step: %d, %s", undoSteps, undoName);
+         CHECK(val(P_AMP + 5) == 64 && lockv(2, P_AMP + 5) == -1, "the press locked the knob itself");
+         /* the second press of a double-click locks nothing either */
+         take(1);
+         press(kx(3, 1), ky(1), 1);
+         let(kx(3, 1), ky(1));
+         press(kx(3, 1), ky(1), 2);
+         let(kx(3, 1), ky(1));
+         CHECK(lockv(2, PAGE + 8) == 4 && lockv(2, P_EFX + 1) == -1, "a double-click locked the knob: %d", lockv(2, P_EFX + 1));
+         /* a saved hover over a lock is the lock it was, each step's own, and the kit's is the kit's */
+         right(padx(2), PADY);
+         take(1);
+         press(kx(2, 6), ky(6), 1);
+         let(kx(2, 6), ky(6));
+         right(padx(2), PADY);
+         take(1);
+         move(kx(0, 3), ky(3));
+         CHECK(heard(5, PAGE + 8) == 1 && heard(2, PAGE + 8) == 1, "over SYN 1FB");
+         CHECK(lockv(5, PAGE + 8) == 3 && lockv(5, DEST + 8) == 6 && lockv(2, PAGE + 8) == 4 && lockv(2, DEST + 8) == 1, "saved over locks: %d %d, %d %d", lockv(5, PAGE + 8), lockv(5, DEST + 8), lockv(2, PAGE + 8), lockv(2, DEST + 8));
+         {
+            const Buf b = save();
+            CHECK(savedv(&b, PAGE + 8) == 0 && savedv(&b, DEST + 8) == 4, "the kit saved: %g %g", savedv(&b, PAGE + 8), savedv(&b, DEST + 8));
+         }
+         /* another hold ends it where it is */
+         right(padx(5), PADY);
+         CHECK(pin() == -1 && lockv(5, PAGE + 8) == 3 && latched() == (1 << 2 | 1 << 5), "a right-click put it back: pin %d, latched %x", pin(), latched());
+         take(1);
+         move(kx(0, 3), ky(3));
+         key(NSEventTypeKeyDown, 18);
+         pump();
+         CHECK(pin() == -1 && lockv(5, PAGE + 8) == 1 && lockv(0, PAGE + 8) == -1, "a trig key meanwhile: pin %d, %d", pin(), lockv(5, PAGE + 8));
+         key(NSEventTypeKeyUp, 18);
+         right(padx(2), PADY);
+         right(padx(5), PADY);
+         while (trigs()) click(padx(0), PADY);
+      }
+      reset();
+
+      /* what only hovers is not saved, by this pin or a dragged one */
+      for (int loose = 0; loose < 2; ++loose) {
+         if (loose) take(2); else { mouse(NSEventTypeLeftMouseDown, 983 + 152, 22, 0, 1); pump(); }
+         if (loose) move(kx(2, 0), ky(0)); else { mouse(NSEventTypeLeftMouseDragged, kx(2, 0), ky(0), 0, 1); pump(); }
+         CHECK(points(2, 3, 0), "over FILT BASE");
+         const Buf b = save();
+         CHECK(savedv(&b, PAGE + 16) == 0 && savedv(&b, DEST + 16) == 4 && savedv(&b, PAGE) == 0, "saved while it hovers: %g %g", savedv(&b, PAGE + 16), savedv(&b, DEST + 16));
+         CHECK(points(2, 3, 0), "and it hovers on");
+         if (loose) press(kx(2, 0), ky(0), 1);
+         let(kx(2, 0), ky(0));
+         const Buf d = save();
+         CHECK(savedv(&d, PAGE + 16) == 3 && savedv(&d, DEST + 16) == 0 && savedv(&made, PAGE + 16) == 3, "saved once dropped: %g %g", savedv(&d, PAGE + 16), savedv(&d, DEST + 16));
+         reset();
+      }
+      /* a state loaded meanwhile (the host's undo) stays; the pin is gone, and what it knew is not put back */
+      for (int loose = 0; loose < 2; ++loose) {
+         setp(PAGE, 1);
+         setp(DEST, 6);
+         setp(P_AMP + 1, 33);
+         Buf old = save();
+         setp(PAGE, 4);
+         setp(DEST, 2);
+         setp(P_AMP + 1, 0);
+         if (loose) take(0); else { mouse(NSEventTypeLeftMouseDown, 983, 22, 0, 1); pump(); }
+         if (loose) move(kx(2, 0), ky(0)); else { mouse(NSEventTypeLeftMouseDragged, kx(2, 0), ky(0), 0, 1); pump(); }
+         clap_istream_t is = {&old, r};
+         CHECK(points(0, 3, 0) && ((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is), "load");
+         CHECK(pin() == -1 && points(0, 1, 6) && val(P_AMP + 1) == 33 && !undoOpen, "loaded under it: pin %d, %g %g", pin(), val(PAGE), val(DEST));
+         CHECK(!undoSteps && rescans == 1, "a load made %d undo steps, %d rescans", undoSteps, rescans);
+         const Buf b = save();
+         CHECK(savedv(&b, PAGE) == 1, "and saved: %g", savedv(&b, PAGE));
+         move(kx(1, 1), ky(1));
+         mouse(NSEventTypeLeftMouseDragged, kx(1, 1), ky(1), 0, 1);
+         let(kx(1, 1), ky(1));
+         CHECK(points(0, 1, 6) && NSCursor.currentCursor != shut, "the rest of it: %g %g", val(PAGE), val(DEST));
+         setp(P_AMP + 1, 0);
+         reset();
+      }
+      /* a state loaded without one changes nothing of the editor's */
+      click(976 + 76 + 40, 32);
+      Buf same = save();
+      clap_istream_t is = {&same, r};
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is) && tab() == 1, "a load moved the tab to %d", tab());
+      click(976 + 40, 32);
+
+      /* a window losing the focus leaves it hanging; hiding puts it back */
+      take(0);
+      move(kx(2, 0), ky(0));
+      [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:W];
+      pump();
+      CHECK(pin() == 0 && points(0, 3, 0), "another window took the focus");
+      g->hide(P);
+      CHECK(pin() == -1 && points(0, 0, 4) && !undoSteps && !undoOpen, "hidden: %g %g", val(PAGE), val(DEST));
+      g->show(P);
+      move(kx(2, 0), ky(0));
+      press(kx(2, 0), ky(0), 1);
+      let(kx(2, 0), ky(0));
+      CHECK(points(0, 0, 4), "pressed after hiding");
+      method_setImplementation(mk, (IMP)realKey);
+      take(0);
+      move(kx(2, 0), ky(0));
+      g->destroy(P);
+      V = nil;
+      CHECK(points(0, 0, 4), "destroyed while it hangs: %g %g", val(PAGE), val(DEST));
+      const Buf last = save();
+      CHECK(savedv(&last, PAGE) == 0, "saved after it");
+      [W close];
+      P->destroy(P);
+
+      /* a host without undo; an unused knob; a state loaded with no editor */
+      P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.phaser");
+      CHECK(P && P->init(P), "create PHASER for the loose pin");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      Buf fresh = save();
+      clap_istream_t fs = {&fresh, r};
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &fs), "load without an editor");
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw2 = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw2) && g->show(P), "PHASER gui");
+      V = W.contentView.subviews.firstObject;
+      dirties = rescans = 0;
+      take(0);
+      press(kx(0, 6), ky(6), 1);
+      let(kx(0, 6), ky(6));
+      CHECK(pin() == 0 && points(0, 0, 4), "pressed on an unused knob: pin %d", pin());
+      press(kx(0, 5), ky(5), 1);
+      let(kx(0, 5), ky(5));
+      CHECK(pin() == -1 && points(0, 1, 5) && dirties == 1 && rescans == 1, "in a host without undo: dirty %d, %d rescans", dirties, rescans);
+      g->destroy(P);
+      V = nil;
       [W close];
       P->destroy(P);
       hides = hideMode = 0;
