@@ -110,7 +110,8 @@ and a dot where it is now, trailing a short light-blue plume. The wave is drawn 
 samples, so it stays clean at any speed. RND shows its eight steps as they are
 played. From about 4 cycles a second, where a moving dot starts to flicker, the
 dot fades out and the whole wave fades to pink; from 12 the graph is pink and
-holds still. With DPTH at 0 the graph is dimmed.
+holds still. With DPTH at 0 the graph is dimmed. Under its name the tab has the LFO's cycle as a note
+value, which SPD shows in full (see the LFO controls below).
 
 In HOLD the LFO keeps running unheard, and it sends the value its last trig sampled.
 The graph shows that sample as a dot on the wave, where the LFO was when it was taken.
@@ -141,7 +142,7 @@ now, and a violet arc shows what the host's modulation adds.
 
 A knob's or slider's value lights up under the pointer. Double-click it to type
 a new value, in any form the knob reads: a number, a name (RND, AMP, VOL, 1OCT),
-a ratio (3/2, 1/8) or Hz. Enter or a click elsewhere takes it, Esc drops it, and
+a ratio (3/2, 1/8), Hz, or on SPD a cycle (1/4, 2 bars). Enter or a click elsewhere takes it, Esc drops it, and
 text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. A double-click elsewhere on a knob resets it.
 
@@ -317,6 +318,27 @@ The LFO controls:
 - **WAVE**: TRI, ITRI, SAW, ISAW, SQR, ISQR, EXP, IEXP, RMP, IRMP, RND.
 - **MULT**: 1X to 64X. **SPD**, **INTL** and **DPTH**: 0–127.
 
+SPD's text has the LFO's cycle beside the number, in the host as `64 (2 bars)` and in the editor on a
+second line. One cycle lasts 512 / (SPD × MULT) beats:
+- **A bar or longer** it reads in bars of the host's time signature: `1 bar`, `1.28 bars`.
+- **Shorter** it reads as the nearest note value, straight (`1/4`), dotted (`3/16`) or triplet (`1/8T`),
+  and how much longer or shorter the cycle is: `≈1/4 −6%`. No dotted note can be met exactly; SPD 85 is
+  0.4% off.
+- **≈** marks every reading that is not exact.
+- **From 12 cycles a second** it reads in Hz, as the graph is then pink. At 120 BPM that is 1/16T and faster.
+- **SPD 0** reads `stopped`.
+- In the editor the cycle is of what sounds: a held step's locks, a sounding lock and the host's modulation
+  count, but not another LFO's. The host's text has the stored MULT.
+- Outside 30–300 BPM the LFOs run at 30 or 300, as everything on the unit does, so there the note
+  values and bars are not the host's.
+
+Typed into SPD in the editor, a cycle picks SPD and MULT: `1/4`, `3/16`, `1/8T`, `1/8.` or `1/8d`
+(dotted), `2 bars`, `5 Hz`. It takes the nearest pair; of equally near ones it keeps MULT as it is, else
+takes the lowest MULT, where SPD is finest. Where MULT changes too, both are one undo step and, like
+the pin's drop, not recorded as automation. While a step is held they are that step's locks, MULT's only if it
+changes. A plain number is SPD's own. A host types one parameter at a time, so there a cycle picks only
+SPD, for the MULT there is, and is refused if that cannot reach it.
+
 LFO speed, HOLD, the portamento and the delay time all follow the host's tempo.
 
 The TRACK page:
@@ -483,7 +505,9 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob. All three also pass
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob,
+and reads and types the LFO cycles. `test_core` also checks the rule they rest on: at every SPD and MULT, at six
+tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

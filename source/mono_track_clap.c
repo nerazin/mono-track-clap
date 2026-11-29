@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.1", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -217,7 +217,7 @@ typedef struct {
    const clap_host_t *host;
    int machine;
    _Atomic uint64_t value[NPARAM];    /* parameter values (double bits): host thread and audio thread */
-   _Atomic bool text_dirty;           /* an LFO's PAGE changed: its DEST reads differently */
+   _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, the tempo or the bar */
    _Atomic bool pattern_loaded;       /* new state: the sounding locks are stale */
    _Atomic uint8_t ui_flag[NPARAM];   /* editor -> host: see UI_* */
    bool ui_open[NPARAM];              /* gestures the host has been told about */
@@ -262,6 +262,10 @@ static void set_value(Plugin *s, int id, double x) { atomic_store_explicit(&s->v
 
 /* Block word 42 for a tempo, as the CPU sends it: 24 x BPM, the tempo kept to 30..300. */
 static int32_t tick_of(double bpm) { return (int32_t)clamp(lround(24.0 * bpm), 720, 7200); }
+/* An LFO's cycle in whole notes, as mt_lfo_step runs it: 512 / (SPD x MULT) beats. */
+static double lfo_cycle(int spd, int mult) { return 128.0 / (spd << mult); }   /* SPD 0: infinite, it stands still */
+static double cycle_hz(double whole, double bpm) { return tick_of(bpm) / (24.0 * 240.0) / whole; }
+#define LFO_HZ 12.0   /* from here on a cycle reads in Hz: the editor's graph is all pink */
 
 /* The machine's own start, which on the unit is long over by the first note:
  * an FX machine's mute or gain ramp, run on silence. */
@@ -709,6 +713,11 @@ static void plug_on_main(const clap_plugin_t *p) {
    if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_TEXT);
 }
 
+static void texts_changed(Plugin *s) {
+   atomic_store(&s->text_dirty, true);
+   if (s->host->request_callback) s->host->request_callback(s->host);
+}
+
 static void event(Plugin *s, const clap_event_header_t *h) {
    if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
    if (h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)) {
@@ -718,10 +727,7 @@ static void event(Plugin *s, const clap_event_header_t *h) {
          const double x = clamp(e->value, lo_of(id), hi_of(id));
          if (id < MT_LOCKS && x != value(s, id)) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);   /* a new value replaces a sounding lock, as a knob does on the unit */
          set_value(s, id, x);
-         if (list_field(id) == L_PAGE) {
-            atomic_store(&s->text_dirty, true);
-            if (s->host->request_callback) s->host->request_callback(s->host);
-         }
+         if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
       }
    } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const clap_event_param_mod_t *e = (const void *)h;
@@ -777,12 +783,27 @@ static void ui_flush(Plugin *s, const clap_output_events_t *out) {
    }
 }
 
+/* The tempo and bar the cycles are written by. SPD's text changes with the bar, and with the tempo only while it reads in Hz. */
+static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
+   const bool sig = tr && (tr->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) && tr->tsig_num && tr->tsig_denom;
+   const float bpm = (float)s->tempo, bar = sig ? (float)tr->tsig_num / tr->tsig_denom : 1;
+   const float bpm_was = atomic_exchange_explicit(&s->ui.bpm, bpm, memory_order_relaxed), bar_was = atomic_exchange_explicit(&s->ui.bar, bar, memory_order_relaxed);
+   if (bpm == bpm_was && bar == bar_was) return;
+   bool changed = bar != bar_was;
+   for (int l = 0; l < 3; ++l) {
+      const double whole = lfo_cycle((int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
+      changed |= cycle_hz(whole, bpm) >= LFO_HZ || cycle_hz(whole, bpm_was) >= LFO_HZ;
+   }
+   if (changed) texts_changed(s);
+}
+
 static clap_process_status plug_process(const clap_plugin_t *p, const clap_process_t *pr) {
    Plugin *s = p->plugin_data;
    if (!s->active || !pr || pr->audio_outputs_count < 1) return CLAP_PROCESS_ERROR;
    clap_audio_buffer_t *out = &pr->audio_outputs[0];
    if (out->channel_count < 2 || (!out->data32 && !out->data64)) return CLAP_PROCESS_ERROR;
    s->tempo = pr->transport && (pr->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && isfinite(pr->transport->tempo) ? pr->transport->tempo : 120.0;
+   follow_tempo(s, pr->transport);
    if (atomic_exchange_explicit(&s->pattern_loaded, false, memory_order_relaxed)) {
       seq_clear(s);
       s->seq_clock = SEQ_STOPPED;   /* a new pattern: placed again at the next sample, as at a start */
@@ -939,6 +960,76 @@ static void signed_text(char *out, uint32_t cap, const char *fmt, double x) {
    snprintf(out, cap, fmt, x);
    if ((out[0] == '+' || out[0] == '-') && out[1] && strspn(out + 1, "0.") == strlen(out + 1)) memmove(out, out + 1, strlen(out));
 }
+/* An LFO's cycle: whole bars and their fractions, below a bar the nearest note value and how
+ * much longer or shorter it is, and when it is fast, Hz. brief: what fits an LFO tab. */
+static void cycle_text(const Plugin *s, int spd, int mult, bool brief, char *out, uint32_t cap) {
+   const double bar = atomic_load_explicit(&s->ui.bar, memory_order_relaxed), whole = lfo_cycle(spd, mult);
+   const double hz = cycle_hz(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   if (spd <= 0) { snprintf(out, cap, "stopped"); return; }
+   if (hz >= LFO_HZ) { snprintf(out, cap, "%.*f Hz", !brief, hz); return; }
+   double near = bar;
+   char name[16] = "";
+   for (int d = 0; d < 8; ++d)
+      for (int kind = 0; kind < 3; ++kind) {   /* straight, dotted, triplet */
+         const double x = (kind == 1 ? 1.5 : kind == 2 ? 2.0 / 3 : 1) / (1 << d);
+         if (x >= bar - 1e-9 || x > 1 || fabs(log(whole / x)) >= fabs(log(whole / near))) continue;
+         near = x;
+         if (kind == 1) snprintf(name, sizeof name, "3/%d", 2 << d);
+         else snprintf(name, sizeof name, kind ? "1/%dT" : "1/%d", 1 << d);
+      }
+   if (!name[0]) {
+      const double bars = whole / bar;
+      snprintf(name, sizeof name, "%.*f", bars < 10 ? 2 - brief : bars < 100 && !brief, bars);
+      if (strchr(name, '.')) {   /* 2, not 2.00 */
+         size_t n = strlen(name);
+         while (name[n - 1] == '0') name[--n] = 0;
+         if (name[n - 1] == '.') name[--n] = 0;
+      }
+      snprintf(out, cap, "%s%s bar%s", fabs(bars - strtod(name, NULL)) > 1e-6 ? "\u2248" : "", name, strcmp(name, "1") ? "s" : "");
+      return;
+   }
+   const int percent = (int)lrint(100 * (whole / near - 1));
+   if (fabs(whole / near - 1) < 1e-6) snprintf(out, cap, "%s", name);
+   else if (brief || !percent) snprintf(out, cap, "\u2248%s", name);
+   else snprintf(out, cap, "\u2248%s %s%d%%", name, percent < 0 ? "\u2212" : "+", abs(percent));
+}
+/* A typed cycle in whole notes: "1/4", "3/16", "1/8T", "1/8.", "2 bars", "5 Hz". Not a plain number: that is SPD's own. */
+static bool cycle_typed(const Plugin *s, const char *text, double *whole) {
+   char *end = NULL;
+   const double x = strtod(text, &end);
+   if (end == text || !isfinite(x) || !(x > 0)) return false;
+   if (*end == '/') {
+      const char *den = end + 1;
+      const long d = strtol(den, &end, 10);   /* an integer: the dot of "1/8." is not a decimal point */
+      if (end == den || d <= 0) return false;
+      *whole = x / d;
+      if (*end == 'T' || *end == 't') { *whole *= 2.0 / 3; ++end; }
+      else if (*end == '.' || *end == 'D' || *end == 'd') { *whole *= 1.5; ++end; }
+   } else {
+      while (*end == ' ') ++end;
+      if (!strncasecmp(end, "bar", 3)) {
+         *whole = x * atomic_load_explicit(&s->ui.bar, memory_order_relaxed);
+         end += end[3] == 's' || end[3] == 'S' ? 4 : 3;
+      } else if (!strncasecmp(end, "hz", 2)) {
+         *whole = cycle_hz(x, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));   /* x cycles a second: hz and whole change places */
+         end += 2;
+      } else return false;
+   }
+   while (*end == ' ') ++end;
+   return !*end;
+}
+/* The SPD and MULT nearest to a cycle. Of equal ones the MULT it has now, then the lowest, where SPD is finest. */
+static bool cycle_pick(double whole, int mult_now, int *spd, int *mult) {
+   const double product = 128.0 / whole;
+   if (!(product >= 0.5 && product <= 8192)) return false;   /* 256 bars of 4/4 to 1/64: what 1 to 8128 rounds to */
+   double gap = 1e9;
+   for (int i = -1; i < 7; ++i) {
+      const int m = i < 0 ? mult_now : i, k = (int)clamp(round(product / (1 << m)), 1, 127);
+      const double d = fabs(log((k << m) / product));
+      if (d < gap - 1e-9) { gap = d; *spd = k; *mult = m; }
+   }
+   return true;
+}
 static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *out, uint32_t cap) {
    const Plugin *s = p->plugin_data;
    const int id = (int)cid, m = s->machine;
@@ -951,6 +1042,12 @@ static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *
       case L_TRIG: snprintf(out, cap, "%s", lfo_trig[k]); break;
       case L_WAVE: snprintf(out, cap, "%s", lfo_wave[k]); break;
       case L_MULT: snprintf(out, cap, "%s", lfo_mult[k]); break;
+      case L_SPD: {   /* the cycle beside it, as Mono Delay's Time has its milliseconds */
+         char t[32];
+         cycle_text(s, k, (int)lrint(value(s, id - L_SPD + L_MULT)), false, t, sizeof t);
+         snprintf(out, cap, "%d (%s)", k, t);
+         break;
+      }
       default: snprintf(out, cap, "%d", k); break;
       }
    } else if (id >= P_ASSIGN) signed_text(out, cap, "%+.0f", (double)(lrint(clamp(v, 0, 127)) - 64));   /* ADD */
@@ -991,6 +1088,19 @@ static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *te
          const int page = (int)lrint(value(s, id - 1));
          for (int d = 0; d < 8; ++d)
             if (!strcasecmp(text, dest_name(s->machine, page, d))) { *v = d; return true; }
+      }
+      double whole;
+      if (f == L_SPD && cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
+         const double k = 128.0 / whole / (1 << (int)lrint(value(s, id - L_SPD + L_MULT)));
+         if (!(k >= 0.5 && k <= 128)) return false;
+         *v = clamp(round(k), 1, 127);
+         return true;
+      }
+      if (f == L_SPD) {   /* else only its number, as "64" or "64 (2 bars)": a misspelt cycle is no SPD */
+         char *end = NULL;
+         strtod(text, &end);
+         while (*end == ' ') ++end;
+         if (*end && *end != '(') return false;
       }
    }
    if (is_switch(id)) {
@@ -1221,10 +1331,12 @@ void mt_ui_try(const clap_plugin_t *p, int id, double x) {
    if (stepped(id)) x = round(x);
    if (id < MT_LOCKS && x != value(s, id)) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
    set_value(s, id, x);
-   if (list_field(id) == L_PAGE) {
-      atomic_store(&s->text_dirty, true);
-      if (s->host->request_callback) s->host->request_callback(s->host);
-   }
+   if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
+}
+void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, bool brief, char *out, uint32_t cap) { cycle_text(p->plugin_data, spd, mult, brief, out, cap); }
+bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult) {
+   double whole;
+   return cycle_typed(p->plugin_data, text, &whole) && cycle_pick(whole, mult_now, spd, mult);
 }
 void mt_ui_tried(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;
@@ -1405,6 +1517,8 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    atomic_init(&s->ui.length, 16);
    atomic_init(&s->ui.speed, 0);
    atomic_init(&s->ui.step, -1);
+   atomic_init(&s->ui.bpm, 120);
+   atomic_init(&s->ui.bar, 1);
    for (int l = 0; l < 3; ++l) {
       atomic_init(&s->ui.lfo_pos[l], 0);
       atomic_init(&s->ui.lfo_inc[l], 0);

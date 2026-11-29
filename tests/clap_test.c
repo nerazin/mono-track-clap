@@ -13,6 +13,8 @@
  *  - an LFO on page FILT moves the sound, and a second LFO aimed at the first
  *    one's DPTH changes that movement
  *  - LFO list knobs show their entries, and DEST names follow PAGE
+ *  - SPD's text has the LFO's cycle beside the number, by MULT and the host's tempo and bar, and the host
+ *    is told when it changes; a typed cycle picks the SPD for the MULT there is
  *  - state round trip, rejected bad states, parameter text round trip, states of
  *    0.1.0, 0.2.0 and 0.4 (16 steps), 0.5 and 0.6 to 0.8.3 (no editor size)
  *  - the editor's size in the state: kept, fitted, and left out of presets
@@ -50,6 +52,41 @@ static const void *host_ext(const clap_host_t *h, const char *id) { (void)h; (vo
 static void host_cb(const clap_host_t *h) { (void)h; }
 static const clap_host_t host = {CLAP_VERSION_INIT, NULL, "test", "", "", "1", host_ext, host_cb, host_cb, host_cb};
 static const clap_plugin_factory_t *factory;
+/* a host that counts what it is told: request_callback, and the rescans its main thread then gets */
+static int callbacks, text_rescans, value_rescans;
+static void c_rescan(const clap_host_t *h, clap_param_rescan_flags f) { (void)h; text_rescans += (f & CLAP_PARAM_RESCAN_TEXT) != 0; value_rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0; }
+static void c_clear(const clap_host_t *h, clap_id i, clap_param_clear_flags f) { (void)h; (void)i; (void)f; }
+static const clap_host_params_t c_params = {c_rescan, c_clear, host_cb};
+static const void *c_ext(const clap_host_t *h, const char *id) { (void)h; return !strcmp(id, CLAP_EXT_PARAMS) ? &c_params : NULL; }
+static void c_callback(const clap_host_t *h) { (void)h; ++callbacks; }
+static const clap_host_t counter = {CLAP_VERSION_INIT, NULL, "counter", "", "", "1", c_ext, host_cb, host_cb, c_callback};
+/* One block at a tempo and time signature (0: the host sends none); the text rescans that followed. */
+static int at_tempo(const clap_plugin_t *p, double bpm, int num, int den) {
+   static float l[64], r[64];
+   float *data[2] = {l, r};
+   clap_audio_buffer_t o;
+   memset(&o, 0, sizeof o);
+   o.data32 = data;
+   o.channel_count = 2;
+   clap_event_transport_t tr;
+   memset(&tr, 0, sizeof tr);
+   tr.flags = (bpm ? CLAP_TRANSPORT_HAS_TEMPO : 0) | (num ? CLAP_TRANSPORT_HAS_TIME_SIGNATURE : 0);
+   tr.tempo = bpm;
+   tr.tsig_num = (uint16_t)num;
+   tr.tsig_denom = (uint16_t)den;
+   clap_process_t pr;
+   memset(&pr, 0, sizeof pr);
+   pr.frames_count = 64;
+   pr.steady_time = -1;
+   pr.transport = &tr;
+   pr.audio_outputs = &o;
+   pr.audio_outputs_count = 1;
+   callbacks = text_rescans = value_rescans = 0;
+   CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+   if (callbacks) p->on_main_thread(p);
+   CHECK(!value_rescans && text_rescans <= 1, "%d value rescans, %d text rescans", value_rescans, text_rescans);
+   return text_rescans;
+}
 
 typedef struct { uint8_t data[8192]; uint64_t size, pos; } Buffer;
 static int64_t buf_write(const clap_ostream_t *s, const void *p, uint64_t n) { Buffer *b = s->ctx; if (b->size + n > sizeof b->data) return -1; memcpy(b->data + b->size, p, n); b->size += n; return (int64_t)n; }
@@ -337,6 +374,90 @@ int main(int argc, char **argv) {
       CHECK(pa->value_to_text(p, LFO + 1, 7, t, sizeof t) && !strcmp(t, "DPTH"), "LFO dest: %s", t);
       set_params(p, (Set[]){{LFO, 8}}, 1);
       CHECK(pa->value_to_text(p, LFO + 1, 0, t, sizeof t) && !strcmp(t, "LEN"), "MIDI dest: %s", t);
+      /* SPD: the number, then the LFO's cycle of 512 / (SPD x MULT) beats */
+      {
+         const clap_plugin_t *c = factory->create_plugin(factory, &counter, "works.reconstruction.monotrack.fmstat");
+         CHECK(c && c->init(c) && c->activate(c, 48000, 1, 64) && c->start_processing(c), "create");
+         const clap_plugin_params_t *pc = c->get_extension(c, CLAP_EXT_PARAMS);
+         double v;
+         CHECK(pc->get_value(c, LFO + 5, &v) && pc->value_to_text(c, LFO + 5, v, t, sizeof t) && !strcmp(t, "64 (2 bars)"), "SPD reads %s", t);
+         set_params(c, (Set[]){{LFO + 4, 6}}, 1);
+         CHECK(pc->value_to_text(c, LFO + 5, 127, t, sizeof t) && !strcmp(t, "127 (31.8 Hz)"), "before the host sends a tempo: %s", t);
+         static const struct { double spd, mult, bpm; int num, den; const char *text; } shown[] = {
+            {32, 0, 120, 4, 4, "32 (4 bars)"}, {64, 1, 120, 4, 4, "64 (1 bar)"}, {64, 3, 120, 4, 4, "64 (1/4)"}, {64, 5, 120, 4, 4, "64 (1/16)"},
+            {96, 4, 120, 4, 4, "96 (1/8T)"}, {96, 1, 120, 4, 4, "96 (1/1T)"}, {85, 3, 120, 4, 4, "85 (\u22483/16)"}, {60, 3, 120, 4, 4, "60 (\u22481/4 +7%)"},
+            {68, 3, 120, 4, 4, "68 (\u22481/4 \u22126%)"}, {100, 0, 120, 4, 4, "100 (1.28 bars)"}, {3, 0, 120, 4, 4, "3 (\u224842.7 bars)"}, {1, 0, 120, 4, 4, "1 (128 bars)"},
+            {127, 0, 120, 4, 4, "127 (\u22481.01 bars)"}, {0, 6, 120, 4, 4, "0 (stopped)"}, {63.6, 3, 120, 4, 4, "64 (1/4)"},
+            /* from 12 Hz on, at the LFO's own tempo of 30 to 300 */
+            {95, 5, 120, 4, 4, "95 (\u22481/16T +1%)"}, {96, 5, 120, 4, 4, "96 (12.0 Hz)"}, {127, 6, 120, 4, 4, "127 (31.8 Hz)"}, {96, 5, 119, 4, 4, "96 (1/16T)"},
+            {64, 5, 180, 4, 4, "64 (12.0 Hz)"}, {127, 6, 400, 4, 4, "127 (79.4 Hz)"}, {127, 6, 20, 4, 4, "127 (\u22481/64 +1%)"}, {127, 6, 46, 4, 4, "127 (12.2 Hz)"}, {127, 6, 0, 4, 4, "127 (31.8 Hz)"},
+            /* the bar is the host's; below it, notes */
+            {64, 0, 120, 3, 4, "64 (\u22482.67 bars)"}, {64, 1, 120, 3, 4, "64 (\u22481.33 bars)"}, {64, 2, 120, 3, 4, "64 (1/2)"}, {85, 1, 120, 3, 4, "85 (\u22481 bar)"},
+            {64, 2, 120, 2, 4, "64 (1 bar)"}, {64, 0, 120, 2, 4, "64 (4 bars)"}, {64, 1, 120, 7, 8, "64 (\u22481.14 bars)"}, {64, 1, 120, 8, 4, "64 (1/1)"}, {85, 0, 120, 8, 4, "85 (\u22480.75 bars)"}, {64, 1, 120, 0, 0, "64 (1 bar)"},
+         };
+         for (unsigned i = 0; i < sizeof shown / sizeof shown[0]; ++i) {
+            at_tempo(c, shown[i].bpm, shown[i].num, shown[i].den);
+            set_params(c, (Set[]){{LFO + 8 + 4, shown[i].mult}}, 1);
+            CHECK(pc->value_to_text(c, LFO + 8 + 5, shown[i].spd, t, sizeof t) && !strcmp(t, shown[i].text), "SPD %g MULT %g at %g, %d/%d: '%s', not '%s'",
+                  shown[i].spd, shown[i].mult, shown[i].bpm, shown[i].num, shown[i].den, t, shown[i].text);
+         }
+         /* every SPD's text reads back as that SPD, at every MULT, tempo and bar */
+         for (int bar = 2; bar <= 4; ++bar)
+            for (int bpm = 60; bpm <= 240; bpm += 60)
+               for (int mult = 0; mult < 7; ++mult) {
+                  at_tempo(c, bpm, bar, 4);
+                  set_params(c, (Set[]){{LFO + 4, mult}}, 1);
+                  for (int k = 0; k < 128; ++k)
+                     CHECK(pc->value_to_text(c, LFO + 5, k, t, sizeof t) && pc->text_to_value(c, LFO + 5, t, &v) && v == k, "SPD %d reads back from '%s' as %g", k, t, v);
+               }
+         /* a cycle typed into the host: the SPD for the MULT there is, where it reaches */
+         static const struct { int mult; const char *typed; double spd; } typed[] = {
+            {3, "1/4", 64}, {4, "1/4", 32}, {2, "1/4", 127}, {1, "1/4", -1}, {3, "3/16", 85}, {3, "1/4.", 43}, {3, "1/4d", 43}, {4, "1/8T", 96}, {4, "1/8t", 96}, {4, "1/12", 96}, {0, "2 bars", 64}, {0, "1bar", 127},
+            {1, "1 BAR", 64}, {0, "1.5 bars", 85}, {4, "5 Hz", 80}, {4, "5hz", 80}, {6, "1/64", 127}, {6, "1/65", -1}, {0, "128 bars", 1}, {0, "256 bars", 1}, {0, "257 bars", -1}, {3, "64", 64}, {3, "64 (1/8)", 64},
+            {3, "200", 127}, {3, "1/4x", -1}, {3, "4 barz", -1}, {3, "1/0", -1}, {3, "1/", -1}, {3, "-1/4", -1}, {3, "0 Hz", -1}, {3, "nan Hz", -1}, {3, "inf bars", -1}, {3, "1/4 ", 64}, {3, "fast", -1}, {3, "", -1}};
+         at_tempo(c, 120, 4, 4);
+         for (unsigned i = 0; i < sizeof typed / sizeof typed[0]; ++i) {
+            set_params(c, (Set[]){{LFO + 16 + 4, typed[i].mult}}, 1);
+            v = -1;
+            const bool ok = pc->text_to_value(c, LFO + 16 + 5, typed[i].typed, &v);
+            CHECK(ok ? v == typed[i].spd : typed[i].spd == -1, "typed '%s' at %dX: %g, not %g", typed[i].typed, 1 << typed[i].mult, ok ? v : -1, typed[i].spd);   /* -1: refused; 128 is 127's */
+         }
+         at_tempo(c, 60, 3, 4);
+         set_params(c, (Set[]){{LFO + 4, 0}}, 1);
+         CHECK(pc->text_to_value(c, LFO + 5, "5 Hz", &v) == false, "5 Hz at 60 BPM and 1X");
+         set_params(c, (Set[]){{LFO + 4, 5}}, 1);
+         CHECK(pc->text_to_value(c, LFO + 5, "5 Hz", &v) && v == 80, "5 Hz at 60 BPM and 32X: %g", v);
+         set_params(c, (Set[]){{LFO + 4, 0}}, 1);
+         CHECK(pc->text_to_value(c, LFO + 5, "2 bars", &v) && v == 85, "2 bars of 3/4: %g", v);
+         /* other parameters do not read notes as cycles */
+         CHECK(pc->text_to_value(c, AMP, "1/4", &v) && v == 0.25, "AMP ATK typed 1/4: %g", v);
+         CHECK(pc->text_to_value(c, LFO + 6, "1/4", &v) && v == 0.25, "INTL typed 1/4: %g", v);
+         /* the host is told when the text changes by itself, and only then */
+         CHECK(at_tempo(c, 120, 4, 4) == 1, "the bar changed");
+         CHECK(at_tempo(c, 120, 4, 4) == 0, "nothing changed");
+         set_params(c, (Set[]){{LFO + 4, 0}, {LFO + 8 + 4, 0}, {LFO + 16 + 4, 0}}, 3);
+         at_tempo(c, 120, 4, 4);
+         CHECK(at_tempo(c, 140, 4, 4) == 0, "no LFO reads in Hz");
+         CHECK(at_tempo(c, 140, 3, 4) == 1, "3/4");
+         CHECK(at_tempo(c, 140, 6, 8) == 0, "6/8 is as long");
+         for (int l = 0; l < 3; ++l) {
+            callbacks = text_rescans = 0;
+            set_params(c, (Set[]){{LFO + 8 * l + 4, 6}}, 1);
+            CHECK(callbacks == 1, "MULT changed LFO%d's SPD text", l + 1);
+            c->on_main_thread(c);
+            CHECK(text_rescans == 1, "a rescan of the texts");
+            CHECK(at_tempo(c, 150, 6, 8) == 1 && at_tempo(c, 150, 6, 8) == 0, "LFO%d reads in Hz", l + 1);
+            CHECK(at_tempo(c, 60, 6, 8) == 1 && at_tempo(c, 50, 6, 8) == 0 && at_tempo(c, 150, 6, 8) == 1, "LFO%d leaves Hz and returns", l + 1);
+            set_params(c, (Set[]){{LFO + 8 * l + 4, 0}}, 1);
+            at_tempo(c, 140, 6, 8);
+         }
+         callbacks = 0;
+         set_params(c, (Set[]){{LFO + 5, 3}, {LFO + 7, 9}, {AMP, 3}}, 3);
+         CHECK(!callbacks, "a value's own text is no news");
+         c->stop_processing(c);
+         c->deactivate(c);
+         c->destroy(c);
+      }
       /* KIT ASSIGN: a cleared kit's rows, their names, and DEST read on its row's PAGE */
       {
          static const double def[12] = {2, 5, 64, 0, 0, 64, 1, 0, 64, 0, 0, 64};

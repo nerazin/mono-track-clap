@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_9_0
+#define MTEditorView MonoTrackEditorView_0_9_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -155,6 +155,8 @@ static void dot(CGContextRef g, CGPoint o, double r, double f, double size, NSCo
 
 /* The pin's handle in an LFO tab's top-left corner, and where PTCH, which has no knob, can be
  * dropped: beside the tabs, there only during a drag. */
+/* An LFO's SPD, whose value has the LFO's cycle beside it. */
+static BOOL isSpeed(int ident) { return ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 5; }
 static NSRect pinRect(int l) { return NSMakeRect(977 + 76 * l, 16, 13, 14); }
 static NSRect pitchRect(void) { return NSMakeRect(912, 19, 56, 22); }
 
@@ -507,8 +509,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const NSRect r = NSInsetRect(c->r, 1, 0);
    fillRound(r, 5, on ? C(PANEL, 1) : C(BG, 1));
    strokeRound(r, 5, 1, on ? C(MUTED, 1) : C(LINE, 1));
-   drawText(c->label, NSMakeRect(r.origin.x + 3, r.origin.y + 6, 40, 16), 12, NSFontWeightSemibold,
+   drawText(c->label, NSMakeRect(r.origin.x + 4, r.origin.y + 2, 40, 16), 12, NSFontWeightSemibold,
             n ? C(LOCK, 1) : on ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
+   char cycle[32];
+   [self cycle:c->id brief:YES text:cycle];
+   drawText(cycle, NSMakeRect(r.origin.x + 1, r.origin.y + 16, 43, 11), 7.5, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentCenter);
    if (n) [self drawChip:n at:NSMakePoint(NSMaxX(r) - 22, r.origin.y + 6)];   /* a held step's locks take the graph's place */
    else [self drawLfo:c->id in:NSMakeRect(NSMaxX(r) - 31, r.origin.y + 6, 26, 16) on:on];
    const NSRect pin = pinRect(c->id);
@@ -577,7 +582,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    NSColor *color = lit ? C(LOCK, 1) : hot ? C(VALUE, 1) : C(MUTED, holding && lockable ? 0.6 : 1);
    drawText(text, NSMakeRect(c->r.origin.x, c->r.origin.y + 80, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
-   if (ratio) drawText(ratio, NSMakeRect(c->r.origin.x, c->r.origin.y + 93, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
+   if (ratio && isSpeed(ident)) {   /* the longest, as "≈1/16T −13%", fills what a redraw of the knob covers */
+      ratio[strlen(ratio) - 1] = 0;
+      drawText(ratio + 1, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + 93, c->r.size.width + 6, 13), 8.5, NSFontWeightRegular, color, NSTextAlignmentCenter);
+   } else if (ratio) drawText(ratio, NSMakeRect(c->r.origin.x, c->r.origin.y + 93, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
 }
 
 - (void)drawSlider:(const Ctl *)c {
@@ -600,11 +608,27 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 
 /* The value a knob or slider writes: what sounds, but while it is dragged or a held
  * step locks it, the value it sets. */
+- (double)written:(int)ident {
+   const double b = [self shown:ident];
+   return ident == _dragId || [self heldLock:ident] >= 0 ? b : [self effective:ident shown:b];
+}
 - (void)valueOf:(const Ctl *)c text:(char *)text {
    const int ident = [self paramOf:c];
-   const double b = [self shown:ident];
    text[0] = 0;
-   _params->value_to_text(_p, (clap_id)ident, ident == _dragId || [self heldLock:ident] >= 0 ? b : [self effective:ident shown:b], text, CLAP_NAME_SIZE);
+   if (isSpeed(ident)) {   /* the plug-in's text has the stored MULT; here it is the one written beside it */
+      char t[32];
+      [self cycle:(ident - P_LFO) / 8 brief:NO text:t];
+      snprintf(text, CLAP_NAME_SIZE, "%.0f (%s)", [self written:ident], t);
+   } else _params->value_to_text(_p, (clap_id)ident, [self written:ident], text, CLAP_NAME_SIZE);
+}
+/* The MULT beside an LFO's SPD: a step's lock, or at -1 or without one the kit's. */
+- (int)multOf:(int)ident step:(int)step {
+   const int lock = step < 0 ? -1 : [self lockAt:step id:ident - 1];
+   return lock >= 0 ? lock : (int)lrint([self base:ident - 1]);   /* a host may leave it between two */
+}
+/* An LFO's cycle as its SPD and MULT are written. */
+- (void)cycle:(int)l brief:(BOOL)brief text:(char[32])t {
+   mt_ui_cycle(_p, (int)[self written:P_LFO + 8 * l + 5], (int)[self written:P_LFO + 8 * l + 4], brief, t, 32);
 }
 /* The value's text, hugged: lit under the mouse. */
 - (NSRect)valueBox:(const Ctl *)c {
@@ -616,10 +640,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    char t[CLAP_NAME_SIZE];
    [self valueOf:c text:t];
    const char *ratio = strstr(t, " (");
-   const size_t n = ratio ? (size_t)(ratio - t) : strlen(t), m = ratio ? strlen(ratio + 2) : 0;
-   const CGFloat tw = cw * (n > m ? n : m);
+   const size_t n = ratio ? (size_t)(ratio - t) : strlen(t);
+   size_t m = 0;
+   for (const char *k = ratio ? ratio + 2 : ""; *k; ++k) m += (*k & 0xc0) != 0x80;   /* letters, not bytes: SPD's has signs of three */
+   const CGFloat tw = cw * fmax(n, isSpeed([self paramOf:c]) ? (m - 1) * 0.85 : m);   /* SPD's second line is smaller, without the bracket */
    if (c->kind == C_SLIDER) return NSMakeRect(NSMaxX(c->r) - tw - 4, c->r.origin.y - 1, tw + 7, 16);
-   return NSMakeRect(NSMidX(c->r) - tw / 2 - 4, c->r.origin.y + 79, tw + 8, ratio ? 29 : 16);
+   const CGFloat w = fmin(tw + 8, c->r.size.width + 6);   /* no wider than a redraw of the knob */
+   return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, isSpeed([self paramOf:c]) ? 26 : ratio ? 29 : 16);
 }
 /* Where the mouse lights the value and a double-click types it: on a knob its whole
  * line, so a value that just got shorter is still under a second click. */
@@ -651,7 +678,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const Ctl *c = &_c[i];
    const int ident = [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
-   _params->value_to_text(_p, (clap_id)ident, [self shown:ident], t, sizeof t);
+   if (isSpeed(ident)) snprintf(t, sizeof t, "%.0f", [self shown:ident]);   /* a cycle typed replaces it, so it has none */
+   else _params->value_to_text(_p, (clap_id)ident, [self shown:ident], t, sizeof t);
    [self endScroll];
    const unsigned h = [self held];
    _fieldCtl = i;
@@ -692,14 +720,28 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTextField *f = _field;
    if (!f) return;
    double v = 0;
-   const BOOL ok = how && _params->text_to_value(_p, (clap_id)_fieldId, f.stringValue.UTF8String, &v);
+   int spd = 0, mult = 0;
+   const BOOL cycle = how && isSpeed(_fieldId) &&
+      mt_ui_cycle_from(_p, f.stringValue.UTF8String, [self multOf:_fieldId step:_fieldSteps ? __builtin_ctzll(_fieldSteps) : -1], &spd, &mult);
+   if (cycle) v = spd;
+   const BOOL ok = cycle || (how && _params->text_to_value(_p, (clap_id)_fieldId, f.stringValue.UTF8String, &v));
    if (how == 1 && !ok) { NSBeep(); [f.currentEditor selectAll:nil]; return; }   /* selectText: would end the editing */
    _field = nil;   /* first: giving up the focus below ends the editing, which calls back here */
    if (ok && _fieldSteps) {
       const int8_t x = (int8_t)lrint([self clampTo:_fieldId value:v]);
       for (int t = 0; t < UI_STEPS; ++t)
-         if (_fieldSteps >> t & 1) atomic_store_explicit(&_ui->lock[t][_fieldId], x, memory_order_relaxed);
+         if (_fieldSteps >> t & 1) {
+            atomic_store_explicit(&_ui->lock[t][_fieldId], x, memory_order_relaxed);
+            if (cycle && mult != [self multOf:_fieldId step:t]) atomic_store_explicit(&_ui->lock[t][_fieldId - 1], (int8_t)mult, memory_order_relaxed);
+         }
       [self changed:"Lock" param:_fieldId];
+   } else if (cycle && mult != [self multOf:_fieldId step:-1]) {   /* two parameters in one undo step, as the pin's drop */
+      char name[32];
+      snprintf(name, sizeof name, "LFO%d MULT and SPD", (_fieldId - P_LFO) / 8 + 1);
+      mt_ui_try(_p, _fieldId - 1, mult);
+      mt_ui_try(_p, _fieldId, v);
+      mt_ui_tried(_p);
+      mt_ui_pattern_changed(_p, name);
    } else if (ok) mt_ui_set(_p, _fieldId, v);
    [self.window makeFirstResponder:_keys ? self : nil];
    [f removeFromSuperview];
@@ -881,6 +923,11 @@ static uint64_t mix(uint64_t h, double x) {
    return (h ^ u) * 0x100000001b3ULL;
 }
 
+static uint64_t mixText(uint64_t h, const char *t) {
+   for (; *t; ++t) h = (h ^ (unsigned char)*t) * 0x100000001b3ULL;
+   return h;
+}
+
 /* ---- the LFO graphs ------------------------------------------------------------------ */
 
 /* An LFO wave at x (0..1 of its cycle), in units of full scale: mt_wave's shapes. EXP
@@ -1035,7 +1082,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t)c->kind;
    switch (c->kind) {
    case C_TITLE: return mix(h, [self held] ? [self heldLocksInSection:c->section lfo:0] : 0);
-   case C_TAB: return mix(mix(mix(h, c->id == _tab), [self held] ? [self heldLocksInSection:4 lfo:c->id] : 0), [self lfoSignature:c->id]);
+   case C_TAB: {
+      char t[32];
+      [self cycle:c->id brief:YES text:t];
+      return mixText(mix(mix(mix(h, c->id == _tab), [self held] ? [self heldLocksInSection:4 lfo:c->id] : 0), [self lfoSignature:c->id]), t);
+   }
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
       const double b = [self shown:ident];
@@ -1043,6 +1094,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
+      if (isSpeed(ident)) {   /* SPD's cycle from its MULT and the host's tempo and bar */
+         char t[CLAP_NAME_SIZE];
+         [self valueOf:c text:t];
+         h = mixText(h, t);
+      }
       return mix(mix(h, [self held] != 0), ident == _dragId);
    }
    case C_SWITCH: case C_KEYS: return mix(h, [self switchOn:c]);

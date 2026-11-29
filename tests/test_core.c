@@ -95,6 +95,22 @@ int main(void) {
             }
          }
       }
-   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place");
+   /* what SPD's note values rest on: a cycle lasts 512 / (SPD x MULT) beats. Over 300 steps of 384 samples the
+    * phase is within one unit of the step's own rounding, which the remainder carries. */
+   for (int tick = 720; tick <= 7200 && !bad; tick += 1296)
+      for (int mult = 0; mult < 7; ++mult)
+         for (int spd = 0; spd < 128 && !bad; ++spd) {
+            memset(&h, 0, sizeof h);
+            h.shadow[0][L_SPD] = spd << 16;
+            h.shadow[0][L_MULT] = ((mult * 128 + 6) / 7) << 16;
+            int64_t phase = 0;
+            for (int n = 0; n < 300; ++n) { mt_lfo_step(&h, 24, tick); phase += h.lfo[0].inc; }
+            const double beats = 300 * 384 / 44100.0 * tick / 24 / 60, cycles = beats * (spd << mult) / 512;
+            if (fabs(phase / 8388608.0 - cycles) > (64 << mult) / 8388608.0) {
+               printf("FAIL cycle: SPD %d MULT %d tick %d: %.9g, not %.9g\n", spd, 1 << mult, tick, phase / 8388608.0, cycles);
+               bad = 1;
+            }
+         }
+   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats");
    return bad;
 }

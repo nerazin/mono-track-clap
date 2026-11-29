@@ -1393,6 +1393,269 @@ int main(int argc, char **argv) {
       P->destroy(P);
    }
 
+   /* an LFO's cycle as a note value, beside SPD's number and in the LFO's tab */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the cycles");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "cycle gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "cycle parent/show");
+      V = W.contentView.subviews.firstObject;
+      MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
+      flush();
+      /* every text drawn, with where, how wide it comes out and its size */
+      typedef struct { char t[64]; NSRect r; CGFloat w, size; } Text;
+      static Text text[256];
+      static int texts;
+      Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+      void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+      method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+         if (texts < 256) {
+            snprintf(text[texts].t, sizeof text[0].t, "%s", t.UTF8String);
+            text[texts].r = at;
+            text[texts].w = [t sizeWithAttributes:a].width;
+            text[texts++].size = ((NSFont *)a[NSFontAttributeName]).pointSize;
+         }
+         real(t, @selector(drawInRect:withAttributes:), at, a);
+      }));
+      void (^draw)(void) = ^{ pump(); texts = 0; rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H)); };
+      const Text *(^under)(CGFloat, CGFloat, CGFloat) = ^const Text *(CGFloat x, CGFloat y, CGFloat size) {   /* the text of this size drawn over a point */
+         for (int i = 0; i < texts; ++i)
+            if (NSPointInRect(NSMakePoint(x, y), text[i].r) && text[i].size == size) return &text[i];
+         return NULL;
+      };
+      const CGFloat sx = kx(4, 5), sy = 52 + 106;
+      const char *(^number)(void) = ^const char *{ const Text *t = under(sx, sy + 87, 10); return t ? t->t : "(none)"; };
+      const char *(^cycle)(void) = ^const char *{ const Text *t = under(sx, sy + 99, 8.5); return t ? t->t : "(none)"; };
+      const char *(^tab)(int) = ^const char *(int l) { const Text *t = under(976 + 76 * l + 22, 16 + 21, 7.5); return t ? t->t : "(none)"; };
+      enum { MULT = P_LFO + 4, SPD = P_LFO + 5 };
+      void (^lfo)(int, int, int) = ^(int l, int spd, int mult) { setp(SPD + 8 * l, spd); setp(MULT + 8 * l, mult); draw(); };
+      draw();
+      CHECK(!strcmp(number(), "64") && !strcmp(cycle(), "2 bars"), "SPD reads '%s' over '%s'", number(), cycle());
+      for (int l = 0; l < 3; ++l) CHECK(!strcmp(tab(l), "2 bars"), "LFO%d's tab: %s", l + 1, tab(l));
+      shot(dir, "21_cycle");
+      lfo(1, 107, 5);
+      CHECK(!strcmp(tab(0), "2 bars") && !strcmp(tab(1), "13 Hz") && !strcmp(cycle(), "2 bars"), "LFO2's is its own: %s, %s, %s", tab(0), tab(1), cycle());
+      lfo(1, 64, 0);
+      /* every text fits where it is drawn, and within what a redraw of its control covers */
+      static const struct { int spd, mult; float bpm, bar; const char *full, *brief; } shown[] = {
+         {64, 3, 120, 1, "1/4", "1/4"}, {60, 3, 120, 1, "\u22481/4 +7%", "\u22481/4"}, {66, 3, 120, 1, "\u22481/4 \u22123%", "\u22481/4"},
+         {85, 3, 120, 1, "\u22483/16", "\u22483/16"}, {96, 4, 120, 1, "1/8T", "1/8T"}, {107, 5, 90, 1, "\u22481/16T \u221210%", "\u22481/16T"},
+         {3, 0, 120, 1, "\u224842.7 bars", "\u224843 bars"}, {1, 0, 120, 1, "128 bars", "128 bars"}, {100, 0, 120, 1, "1.28 bars", "\u22481.3 bars"},
+         {13, 0, 120, 1, "\u22489.85 bars", "\u22489.8 bars"}, {64, 1, 120, 1, "1 bar", "1 bar"}, {64, 1, 120, 0.75, "\u22481.33 bars", "\u22481.3 bars"},
+         {0, 3, 120, 1, "stopped", "stopped"}, {127, 6, 120, 1, "31.8 Hz", "32 Hz"}, {64, 5, 120, 1, "1/16", "1/16"}, {64, 5, 180, 1, "12.0 Hz", "12 Hz"}, {64, 5, 179, 1, "1/16", "1/16"}};
+      for (unsigned i = 0; i < sizeof shown / sizeof shown[0]; ++i) {
+         atomic_store(&ui->bpm, shown[i].bpm);
+         atomic_store(&ui->bar, shown[i].bar);
+         lfo(0, shown[i].spd, shown[i].mult);
+         char n[8];
+         snprintf(n, sizeof n, "%d", shown[i].spd);
+         CHECK(!strcmp(number(), n) && !strcmp(cycle(), shown[i].full) && !strcmp(tab(0), shown[i].brief), "SPD %d MULT %d at %g, bar %g: '%s' over '%s', tab '%s'",
+               shown[i].spd, shown[i].mult, shown[i].bpm, shown[i].bar, number(), cycle(), tab(0));
+         const Text *a = under(sx, sy + 99, 8.5), *b = under(976 + 22, 16 + 21, 7.5);
+         CHECK(a->w <= a->r.size.width && NSContainsRect(NSInsetRect(NSMakeRect(sx - 27, sy, 54, 104), -3, -3), a->r), "'%s' is %g wide", a->t, a->w);
+         CHECK(b->w <= b->r.size.width && NSMaxX(b->r) <= 976 + 75 - 31 + 1, "'%s' is %g wide", b->t, b->w);
+         if (i == 5) shot(dir, "22_cycle_longest");
+      }
+      atomic_store(&ui->bpm, 120);
+      atomic_store(&ui->bar, 1);
+      lfo(0, 64, 0);
+      /* whatever it depends on redraws it */
+      BOOL (^redraws)(void) = ^BOOL { pump(); const BOOL both = redrawn(sx, sy + 99) && redrawn(976 + 22, 37); ndirty = 0; return both; };
+      pump(); ndirty = 0;
+      setp(MULT, 3);
+      CHECK(redraws(), "MULT leaves the old cycle drawn");
+      setp(MULT, 6);
+      redraws();
+      atomic_store(&ui->bpm, 140);
+      CHECK(redraws(), "the tempo leaves the old Hz drawn");
+      setp(MULT, 0);
+      redraws();
+      atomic_store(&ui->bar, 0.75f);
+      CHECK(redraws(), "the bar leaves the old count drawn");
+      atomic_store(&ui->bpm, 120);
+      atomic_store(&ui->bar, 1);
+      pump(); ndirty = 0;
+      CHECK(!redraws(), "it redraws for nothing");
+      callbacks = 0;
+      drag(kx(4, 4), ky(4), -110);
+      CHECK(val(MULT) == 3 && callbacks > 0, "MULT turned here, and the host not told of SPD's text");
+      setp(MULT, 0);
+      /* a held step's locks, a lock sounding and the host's modulation read as what they make */
+      right(padx(2), PADY);
+      drag(kx(4, 4), ky(4), -110);
+      draw();
+      CHECK(lockv(2, MULT) == 3 && !strcmp(number(), "64") && !strcmp(cycle(), "1/4") && !strcmp(tab(0), "1/4"), "MULT locked at %d: '%s', tab '%s'", lockv(2, MULT), cycle(), tab(0));
+      right(padx(2), PADY);
+      draw();
+      CHECK(!strcmp(cycle(), "2 bars") && !strcmp(tab(0), "2 bars"), "and let go: %s %s", cycle(), tab(0));
+      CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
+      process(NULL, 2.0 / 4, true);
+      process(NULL, 2.0 / 4 + 0.01, true);
+      draw();
+      CHECK(atomic_load(&ui->active[MULT]) == 3 && !strcmp(cycle(), "1/4") && !strcmp(tab(0), "1/4"), "the lock sounding: %d, %s, %s", atomic_load(&ui->active[MULT]), cycle(), tab(0));
+      process(NULL, 0, false);
+      P->stop_processing(P);
+      P->deactivate(P);
+      draw();
+      CHECK(!strcmp(cycle(), "2 bars"), "stopped: %s", cycle());
+      atomic_store(&ui->mod[SPD], -32);
+      draw();
+      CHECK(!strcmp(number(), "32") && !strcmp(cycle(), "4 bars") && !strcmp(tab(0), "4 bars"), "modulated: %s, %s, %s", number(), cycle(), tab(0));
+      atomic_store(&ui->mod[SPD], 0);
+      right(padx(2), PADY);
+      CHECK(lockv(2, MULT) == 3, "step 3's MULT");
+      click(kx(4, 4), ky(4));   /* unlocks it */
+      right(padx(2), PADY);
+      CHECK(lockv(2, MULT) == -1, "step 3's MULT unlocked");
+
+      /* a cycle typed into SPD picks SPD and MULT, as one undo step */
+      NSTextField *(^field)(void) = ^NSTextField *(void) {
+         for (NSView *v in V.subviews) if ([v isKindOfClass:NSTextField.class]) return (NSTextField *)v;
+         return nil;
+      };
+      void (^type)(const char *, SEL) = ^(const char *t, SEL how) {
+         dbl(sx, sy + 87);
+         CHECK(field() && [field().currentEditor isKindOfClass:NSTextView.class], "no field to type '%s' into", t);
+         flush();
+         undoSteps = undoCancels = values = rescans = dirties = 0;   /* not the clicks that opened it: with a step held the first one locks */
+         NSTextView *ed = (NSTextView *)field().currentEditor;
+         [ed selectAll:nil];
+         [ed insertText:[NSString stringWithUTF8String:t] replacementRange:ed.selectedRange];
+         if (how) [ed doCommandBySelector:how];
+         pump();
+      };
+      const SEL enter = @selector(insertNewline:), esc = @selector(cancelOperation:);
+      dbl(sx, sy + 99);
+      CHECK(field() && !strcmp(field().stringValue.UTF8String, "64"), "the field holds '%s'", field() ? field().stringValue.UTF8String : "(none)");
+      [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+      pump();
+      static const struct { const char *typed; int spd, mult; } picks[] = {
+         {"1/4", 64, 3}, {"1/8", 64, 4}, {"3/16", 85, 3}, {"1/8T", 96, 4}, {"1/12", 96, 4}, {"1/8.", 85, 3}, {"2 bars", 64, 0}, {"1 bar", 64, 1},
+         {"1/1", 64, 1}, {"5 hz", 80, 4}, {"128 bars", 1, 0}, {"1/64", 127, 6}};
+      for (unsigned i = 0; i < sizeof picks / sizeof picks[0]; ++i) {
+         lfo(0, 10, 0);
+         begins = ends = 0;
+         const BOOL same = val(MULT) == picks[i].mult;
+         type(picks[i].typed, enter);
+         flush();
+         CHECK(!field() && val(SPD) == picks[i].spd && val(MULT) == picks[i].mult, "typed %s: SPD %g, MULT %g", picks[i].typed, val(SPD), val(MULT));
+         if (same) CHECK(!undoSteps && !rescans && begins == ends && values == 1, "%s moves only SPD, as a knob does: %d steps, %d values", picks[i].typed, undoSteps, values);
+         else CHECK(undoSteps == 1 && rescans == 1 && begins == ends && !values && !undoOpen && !strcmp(undoName, "LFO1 MULT and SPD"), "%s: %d steps, %d rescans, %d values, %s", picks[i].typed, undoSteps, rescans, values, undoName);
+         CHECK(!dirties, "mark_dirty beside the undo step");
+      }
+      /* of equal picks the MULT it has */
+      lfo(0, 10, 5);
+      type("1/4", enter);
+      CHECK(val(SPD) == 16 && val(MULT) == 5, "1/4 at 32X: %g %g", val(SPD), val(MULT));
+      setp(MULT, 2.6);   /* a host's value between two: it sounds as 8X */
+      type("1/4", enter);
+      flush();
+      CHECK(val(SPD) == 64 && val(MULT) == 2.6 && !undoSteps && values == 1, "1/4 at a MULT of 2.6: %g %g, %d steps", val(SPD), val(MULT), undoSteps);
+      setp(MULT, 5);
+      setp(SPD, 16);
+      /* a plain number is SPD's own; what reads as neither, or out of reach, stays open */
+      type("32", enter);
+      CHECK(val(SPD) == 32 && val(MULT) == 5, "typed 32: %g %g", val(SPD), val(MULT));
+      static const char *const no[] = {"1/1024", "300 bars", "1/4x", "4 barz", "1/0", "fast"};
+      for (int i = 0; i < 6; ++i) {
+         type(no[i], enter);
+         CHECK(field() && val(SPD) == 32 && val(MULT) == 5, "%s: %g %g", no[i], val(SPD), val(MULT));
+         [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+         pump();
+         CHECK(!field(), "Esc");
+      }
+      type("1/4", esc);
+      CHECK(val(SPD) == 32 && val(MULT) == 5, "Esc took it: %g %g", val(SPD), val(MULT));
+      /* LFO2's pair is its own */
+      click(976 + 76 + 40, 32);
+      type("1/16", enter);
+      CHECK(val(SPD + 8) == 64 && val(MULT + 8) == 5 && val(SPD) == 32 && val(MULT) == 5 && !strcmp(undoName, "LFO2 MULT and SPD"), "LFO2: %g %g, %s", val(SPD + 8), val(MULT + 8), undoName);
+      draw();
+      CHECK(!strcmp(number(), "64") && !strcmp(cycle(), "1/16") && !strcmp(tab(1), "1/16") && !strcmp(tab(0), "1/8"), "LFO2's SPD: %s, %s, tabs %s %s", number(), cycle(), tab(1), tab(0));
+      setp(SPD + 8, 64);
+      setp(MULT + 8, 0);
+      click(976 + 40, 32);
+      lfo(0, 64, 0);
+      /* held steps: their locks, MULT's only where it changes; the kit stays */
+      right(padx(2), PADY);
+      right(padx(5), PADY);
+      type("1/4", enter);
+      CHECK(lockv(2, SPD) == 64 && lockv(2, MULT) == 3 && lockv(5, SPD) == 64 && lockv(5, MULT) == 3 && lockv(3, SPD) == -1 && val(SPD) == 64 && val(MULT) == 0,
+            "held: %d %d, kit %g %g", lockv(2, SPD), lockv(2, MULT), val(SPD), val(MULT));
+      CHECK(undoSteps == 1 && !rescans && !strcmp(undoName, "Lock LFO1 SPD"), "the locks' step: %d, %s", undoSteps, undoName);
+      type("1/8T", enter);
+      CHECK(lockv(2, SPD) == 96 && lockv(2, MULT) == 4 && lockv(5, MULT) == 4, "held again: %d %d", lockv(2, SPD), lockv(2, MULT));
+      type("128 bars", enter);
+      CHECK(lockv(2, SPD) == 1 && lockv(2, MULT) == 0 && lockv(5, MULT) == 0, "the kit's MULT over a lock: %d %d", lockv(2, SPD), lockv(2, MULT));
+      type("1/8T", enter);
+      right(padx(5), PADY);
+      type("12", enter);
+      CHECK(lockv(2, SPD) == 12 && lockv(2, MULT) == 4 && lockv(5, SPD) == 96, "a plain number locks only SPD: %d %d", lockv(2, SPD), lockv(2, MULT));
+      right(padx(2), PADY);
+      right(padx(7), PADY);
+      type("4 bars", enter);
+      CHECK(lockv(7, SPD) == 32 && lockv(7, MULT) == -1 && val(SPD) == 64, "MULT as it is needs no lock: %d %d", lockv(7, SPD), lockv(7, MULT));
+      /* the first held step's MULT is the one kept */
+      right(padx(2), PADY);   /* 12 at 16X, with step 8's 32 at the kit's 1X */
+      type("2 bars", enter);
+      CHECK(lockv(2, SPD) == 4 && lockv(2, MULT) == 4 && lockv(7, SPD) == 4 && lockv(7, MULT) == 4, "step 3's MULT kept: %d %d, %d %d", lockv(2, SPD), lockv(2, MULT), lockv(7, SPD), lockv(7, MULT));
+      right(padx(2), PADY);
+      right(padx(7), PADY);
+      /* the value's light covers both lines, as wide as the wider */
+      setp(SPD, 1);
+      draw();
+      const NSRect lines = NSMakeRect(sx - 27, sy + 79, 54, 29);
+      const uint64_t dark = rectHash(lines);
+      [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(sx, sy + 100) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+      pump();
+      CHECK(rectHash(lines) != dark, "the second line does not light up");
+      shot(dir, "23_cycle_hover");
+      {   /* the light stays within a redraw of the knob, and off the panel's edge, with the longest text too */
+         atomic_store(&ui->bpm, 90);
+         setp(SPD, 107);
+         setp(MULT, 5);
+         draw();
+         int in[3], left[3], right_[3], below[3];
+         pixel(sx - 28, sy + 81, in);
+         pixel(sx - 31.5, sy + 92, left);
+         pixel(sx + 31.5, sy + 92, right_);
+         pixel(sx, sy + 106.5, below);
+         CHECK(in[0] > 40 && left[0] < 40 && right_[0] < 40 && below[0] < 40, "the light's box: %d %d %d %d", in[0], left[0], right_[0], below[0]);
+         setp(SPD, 85);
+         setp(MULT, 3);
+         draw();
+         pixel(sx - 15, sy + 83, in);
+         pixel(sx + 20, sy + 83, right_);
+         CHECK(in[0] > 40 && right_[0] < 40, "the light hugs a short cycle: %d %d", in[0], right_[0]);
+      }
+      method_setImplementation(m, (IMP)real);
+      g->destroy(P);
+      [W close];
+      P->destroy(P);
+
+      /* a host without undo is told the state changed */
+      P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the cycles");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw2 = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw2) && g->show(P), "cycle gui");
+      V = W.contentView.subviews.firstObject;
+      type("1/4", enter);
+      CHECK(val(SPD) == 64 && val(MULT) == 3 && dirties == 1 && rescans == 1, "typed in a host without undo: dirty %d, %d rescans", dirties, rescans);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+   }
+
    /* the LFO pin */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");

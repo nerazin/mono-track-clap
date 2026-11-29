@@ -22,6 +22,7 @@ typedef struct {
    _Atomic int8_t active[UI_LOCKS];           /* the lock sounding now, -1 for the kit value */
    _Atomic int step;                          /* the playing step, -1 when stopped */
    _Atomic float mod[NPARAM];                 /* the host's modulation amount */
+   _Atomic float bpm, bar;                    /* the host's tempo, and its bar in whole notes */
    _Atomic uint32_t notes[UI_STEPS];          /* MIDI notes that landed on each step, counted */
    /* each LFO as it runs, on the track (POLY: the newest voice) */
    _Atomic int32_t lfo_pos[3];                /* place in the cycle, 0..0x800000 */
@@ -50,6 +51,8 @@ void mt_ui_change_end(const clap_plugin_t *p);
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
 bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
 bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */
+void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, bool brief, char *out, uint32_t cap);   /* an LFO's cycle as a note value */
+bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult);   /* the SPD and MULT nearest to a typed one */
 void mt_ui_set_length(const clap_plugin_t *p, int length);   /* fills pages it reaches, as the unit does */
 int mt_ui_bipolar(const clap_plugin_t *p, int id);
 int mt_ui_unused(const clap_plugin_t *p, int id);
