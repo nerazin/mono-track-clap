@@ -30,7 +30,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_8_7
+#define MTEditorView MonoTrackEditorView_0_9_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -153,6 +153,11 @@ static void dot(CGContextRef g, CGPoint o, double r, double f, double size, NSCo
    CGContextFillEllipseInRect(g, CGRectMake(o.x + r * cos(a) - size, o.y + r * sin(a) - size, 2 * size, 2 * size));
 }
 
+/* The pin's handle in an LFO tab's top-left corner, and where PTCH, which has no knob, can be
+ * dropped: beside the tabs, there only during a drag. */
+static NSRect pinRect(int l) { return NSMakeRect(977 + 76 * l, 16, 13, 14); }
+static NSRect pitchRect(void) { return NSMakeRect(912, 19, 56, 22); }
+
 /* A machine's icon, 26 x 16 at o, for the machines in mono_track.h's order: GND's and SWAVE's wave,
  * FM+'s modulators into the carrier, what an effect does to the sound. */
 static void drawIcon(int machine, NSPoint o, NSColor *color) {
@@ -260,6 +265,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _scrollUntil;
    NSTimeInterval _resizedAt;   /* when the host last resized it, until the size has settled; else 0 */
    NSTimeInterval _redrawAt;    /* when to draw again, after a drawing that left a text out; else 0 */
+   int _pin;            /* the LFO whose pin is being dragged, or -1 */
+   int _pinPage, _pinDest;   /* where it points now; page -1: nowhere, so as it was */
+   int _pinOver;        /* the knob under it */
+   int _pinKit[2];      /* PAGE and DEST as it was, */
+   uint64_t _pinSteps;  /* or the locks of these steps, held when the drag began */
+   int8_t _pinLock[UI_STEPS][2];
+   NSPoint _pinAt;
    id _refresh, _escape;
 }
 
@@ -277,7 +289,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = -1;
    _keys = YES;   /* on in every new editor, never saved */
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -422,6 +434,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    drawText(about, NSMakeRect(16, 2, 300, 12), 9, NSFontWeightRegular, C(MUTED, 0.3), NSTextAlignmentLeft);   /* above SYN, clear of the pads' CPY/PST */
    for (int i = 0; i < _n; ++i)
       if (_c[i].section < S_VEL) [self drawCtl:i context:g];
+   if (_pin >= 0) [self drawPin:g];
    if (_setup < 0) return;
    const NSRect w = [self setupRect:_setup];
    if (![self needsToDrawRect:NSInsetRect(w, -6, -6)]) return;
@@ -494,10 +507,14 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const NSRect r = NSInsetRect(c->r, 1, 0);
    fillRound(r, 5, on ? C(PANEL, 1) : C(BG, 1));
    strokeRound(r, 5, 1, on ? C(MUTED, 1) : C(LINE, 1));
-   drawText(c->label, NSMakeRect(r.origin.x + 2, r.origin.y + 6, 40, 16), 12, NSFontWeightSemibold,
+   drawText(c->label, NSMakeRect(r.origin.x + 3, r.origin.y + 6, 40, 16), 12, NSFontWeightSemibold,
             n ? C(LOCK, 1) : on ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
    if (n) [self drawChip:n at:NSMakePoint(NSMaxX(r) - 22, r.origin.y + 6)];   /* a held step's locks take the graph's place */
    else [self drawLfo:c->id in:NSMakeRect(NSMaxX(r) - 31, r.origin.y + 6, 26, 16) on:on];
+   const NSRect pin = pinRect(c->id);
+   NSColor *color = C(_pin == c->id ? PLUME : MUTED, 1);
+   strokeRound(NSMakeRect(pin.origin.x + 1.5, pin.origin.y + 1.5, 7, 7), 3.5, 1, color);
+   fillRound(NSMakeRect(pin.origin.x + 3.5, pin.origin.y + 3.5, 3, 3), 1.5, color);
 }
 
 - (void)drawKnob:(const Ctl *)c context:(CGContextRef)g {
@@ -841,6 +858,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
+   [self.window invalidateCursorRectsForView:self];
    if (_setup >= 0) [self setNeedsDisplayInRect:NSInsetRect([self setupRect:_setup], -6, -6)];
    _setup = w;
    if (w >= 0) {
@@ -1094,13 +1112,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_escape) [NSEvent removeMonitor:_escape];
    _escape = nil;
 }
-/* Esc closes a setup window, else lets go of latched trigs, else closes the editor. A monitor sees it whatever has the window's keys,
+/* Esc puts back a pin being dragged, else closes a setup window, else lets go of latched trigs, else closes the editor. A monitor sees it whatever has the window's keys,
  * so it works with KEYBOARD CAPTURE off; every other key, and Esc in a text field, passes by. */
 - (NSEvent *)escape:(NSEvent *)e {
    const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
    if (e.keyCode != 53 || e.modifierFlags & mods || !self.window || e.window != self.window) return e;
    if (_field || [self.window.firstResponder isKindOfClass:NSText.class]) return e;
    if (e.isARepeat) return nil;   /* one press does one thing */
+   if (_pin >= 0) { [self endPin:NO]; return nil; }
    if (_setup >= 0) { [self showSetup:-1]; return nil; }
    if (_heldLatch) { _heldLatch = 0; return nil; }
    NSWindow *w = self.window;   /* touch nothing of self after closing: the host may destroy the editor inside it */
@@ -1135,6 +1154,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 /* The window is going away: no trig stays held and no gesture stays open. */
 - (void)closeEditing {
    [self closeField:2];
+   [self endPin:NO];
    _heldMouse = _heldKey = _heldLatch = 0;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
@@ -1165,7 +1185,108 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)checkHolds {
    const unsigned h = [self held];
    if (_dragId >= 0 && h != _dragHeld) [self endDrag];
+   if (_pin >= 0 && h != _dragHeld) [self endPin:YES];
    if (h != _scrollHeld) { [self endScroll]; _scrollDead = YES; }
+}
+
+/* ---- the pin: an LFO's PAGE and DEST, dragged from its tab onto a knob ------------------ */
+
+- (void)resetCursorRects {
+   if (_setup >= 0) return;   /* a setup window covers the tabs */
+   if (_pin >= 0) [self addCursorRect:self.bounds cursor:NSCursor.closedHandCursor];
+   else for (int l = 0; l < 3; ++l) [self addCursorRect:pinRect(l) cursor:NSCursor.openHandCursor];
+}
+/* What those rects say where the pin is, at once: AppKit leaves the pointer alone while a button is down. */
+- (void)pinCursor {
+   NSCursor *cursor = _pin >= 0 ? NSCursor.closedHandCursor : NSCursor.arrowCursor;
+   for (int l = 0; l < 3; ++l)
+      if (_pin < 0 && NSPointInRect(_pinAt, pinRect(l))) cursor = NSCursor.openHandCursor;
+   [cursor set];
+}
+- (void)startPin:(int)l at:(NSPoint)pt {
+   [self endScroll];
+   [self setHover:-1];
+   _pin = l;
+   _pinPage = -1;
+   _pinAt = pt;
+   _dragHeld = [self held];
+   _edited |= _dragHeld;   /* a key let go now is no tap */
+   _pinSteps = 0;
+   for (int s = 0; s < UI_PAGE; ++s)
+      if (_dragHeld >> s & 1) _pinSteps |= 1ull << [self stepOf:s];
+   for (int k = 0; k < 2; ++k) {
+      _pinKit[k] = (int)lrint([self shown:P_LFO + 8 * l + k]);
+      for (int t = 0; t < UI_STEPS; ++t) _pinLock[t][k] = (int8_t)[self lockAt:t id:P_LFO + 8 * l + k];
+   }
+   mt_ui_change_begin(_p);   /* ended by endPin */
+   [self.window invalidateCursorRectsForView:self];
+   [self pinCursor];
+   self.needsDisplay = YES;
+}
+/* Points it at a destination, heard at once: page -1 is none, so as it was. */
+- (void)pinTo:(int)page dest:(int)dest {
+   if (page == _pinPage && (page < 0 || dest == _pinDest)) return;
+   _pinPage = page;
+   _pinDest = dest;
+   for (int k = 0; k < 2; ++k) {
+      const int ident = P_LFO + 8 * _pin + k, v = k ? dest : page;
+      if (!_pinSteps) mt_ui_try(_p, ident, page < 0 ? _pinKit[k] : v);
+      for (int t = 0; t < UI_STEPS; ++t)
+         if (_pinSteps >> t & 1) atomic_store_explicit(&_ui->lock[t][ident], (int8_t)(page < 0 ? _pinLock[t][k] : v), memory_order_relaxed);
+   }
+}
+- (void)movePin:(NSPoint)pt {
+   const int i = [self hit:pt];
+   const Ctl *c = i >= 0 ? &_c[i] : NULL;
+   const int ident = c && c->kind == C_KNOB ? [self paramOf:c] : -1;
+   _pinAt = pt;
+   _pinOver = i;
+   if (c && c->kind == C_TAB) _tab = c->id;   /* so it can be dropped on another LFO's knobs */
+   if (ident >= 0 && !mt_ui_unused(_p, ident)) [self pinTo:ident / 8 + 1 dest:ident % 8];   /* PAGE's list is in the knobs' order */
+   else if (NSPointInRect(pt, pitchRect())) [self pinTo:0 dest:_pinKit[0] ? (int)_info[P_LFO + 1].default_value : _pinKit[1]];   /* DEST is the range */
+   else [self pinTo:-1 dest:0];
+   [self pinCursor];
+   self.needsDisplay = YES;
+   [self tick:nil];
+}
+/* keep: it was dropped, so what it points at stays, as one undo step. */
+- (void)endPin:(BOOL)keep {
+   if (_pin < 0) return;
+   if (!keep) [self pinTo:-1 dest:0];
+   BOOL moved = !_pinSteps && (_pinPage != _pinKit[0] || _pinDest != _pinKit[1]);
+   for (int t = 0; t < UI_STEPS; ++t)
+      if (_pinSteps >> t & 1) moved |= _pinPage != _pinLock[t][0] || _pinDest != _pinLock[t][1];
+   if (_pinPage >= 0 && moved) {
+      char name[64];
+      snprintf(name, sizeof name, "%sLFO%d to %s", _pinSteps ? "Lock " : "", _pin + 1, _pinPage ? _info[8 * (_pinPage - 1) + _pinDest].name : "PTCH");
+      if (!_pinSteps) mt_ui_tried(_p);
+      mt_ui_pattern_changed(_p, name);
+   }
+   mt_ui_change_end(_p);
+   _tab = _pin;   /* whose DPTH is what to turn next */
+   _pin = _dragCtl = -1;
+   [self.window invalidateCursorRectsForView:self];
+   [self pinCursor];
+   self.needsDisplay = YES;
+}
+/* What a pin cannot go to is gray; a cable goes from its tab to the mouse. */
+- (void)drawPin:(CGContextRef)g {
+   [C(BG, 0.7) setFill];
+   NSRectFillUsingOperation(NSMakeRect(1216, 0, MT_GUI_W - 1216, MT_GUI_H), NSCompositingOperationSourceOver);
+   NSRectFillUsingOperation(NSMakeRect(0, 268, 1216, MT_GUI_H - 268), NSCompositingOperationSourceOver);
+   if (_pinPage > 0) strokeRound(NSInsetRect(_c[_pinOver].r, 2, 1), 6, 1.5, C(PLUME, 1));
+   const NSRect from = pinRect(_pin);
+   CGContextSetStrokeColorWithColor(g, C(PLUME, 0.7).CGColor);
+   CGContextSetLineWidth(g, 1.5);
+   CGContextBeginPath(g);
+   CGContextMoveToPoint(g, from.origin.x + 5, from.origin.y + 5);
+   CGContextAddLineToPoint(g, _pinAt.x, _pinAt.y);
+   CGContextStrokePath(g);
+   const NSRect ptch = pitchRect();   /* over the cable */
+   fillRound(ptch, 5, C(_pinPage == 0 ? PLUME : PANEL, 1));
+   strokeRound(ptch, 5, 1, C(PLUME, 1));
+   drawText("PTCH", NSMakeRect(ptch.origin.x, ptch.origin.y + 3, ptch.size.width, 15), 11, NSFontWeightSemibold, C(_pinPage == 0 ? DARK : TEXT, 1), NSTextAlignmentCenter);
+   if (_pinPage) fillRound(NSMakeRect(_pinAt.x - 4, _pinAt.y - 4, 8, 8), 4, C(PLUME, 1));   /* not over a lit PTCH */
 }
 
 /* ---- editing --------------------------------------------------------------------- */
@@ -1239,7 +1360,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self padDown:c->id];
       _dragCtl = i;
       break;
-   case C_TAB: _tab = c->id; _dragCtl = i; break;
+   case C_TAB:
+      _tab = c->id;
+      _dragCtl = i;
+      if (NSPointInRect(pt, pinRect(c->id))) [self startPin:c->id at:pt];
+      break;
    case C_PAGE:   /* past the end, or a double-click: the pattern ends with this page, as the unit's SCALE sets whole pages */
       if (c->id > [self lastPage] || e.clickCount == 2) mt_ui_set_length(_p, UI_PAGE * (c->id + 1));
       [self showPage:c->id];
@@ -1310,6 +1435,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)mouseDragged:(NSEvent *)e {
    [self checkHolds];
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   if (_pin >= 0) { [self movePin:pt]; return; }
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_TAB) {   /* a press on a tab selects whichever tab it slides onto */
       const int i = [self hit:pt];
       if (i >= 0 && _c[i].kind == C_TAB && _c[i].id != _tab) { _tab = _c[i].id; [self tick:nil]; }
@@ -1340,6 +1466,10 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)mouseUp:(NSEvent *)e {
    [self checkHolds];
+   if (_pin >= 0) {
+      [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
+      [self endPin:YES];
+   }
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_PAD) {
       const int step = _c[_dragCtl].id;
       _heldMouse &= ~(1u << step);
@@ -1365,6 +1495,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self tick:nil];
 }
 - (void)scrollWheel:(NSEvent *)e {
+   if (_pin >= 0) return;
    const NSTimeInterval now = CACurrentMediaTime();
    const BOOL wheel = e.phase == NSEventPhaseNone && e.momentumPhase == NSEventPhaseNone;
    const BOOL starts = e.phase == NSEventPhaseBegan || e.phase == NSEventPhaseMayBegin || (wheel && now - _scrollLast > kScrollPause);

@@ -42,6 +42,8 @@ typedef struct {
 void mt_ui_begin(const clap_plugin_t *p, int id);
 void mt_ui_set(const clap_plugin_t *p, int id, double value);   /* outside begin/end it is one whole gesture */
 void mt_ui_end(const clap_plugin_t *p, int id);
+void mt_ui_try(const clap_plugin_t *p, int id, double value);   /* sounds at once, but the host does not know: no gesture, no automation */
+void mt_ui_tried(const clap_plugin_t *p);                       /* what was tried stays: the host reads the values again */
 void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what);   /* one undo step, named, unless a change is open */
 void mt_ui_change_begin(const clap_plugin_t *p);   /* the edits until mt_ui_change_end are one undo step */
 void mt_ui_change_end(const clap_plugin_t *p);

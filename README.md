@@ -121,6 +121,21 @@ so there is a dot for each of them. The newest voice's dot is the largest and is
 The ring follows the newest voice. Once every key is up, only the newest voice's dot is
 left, though released voices keep sounding through their release.
 
+The ring in an LFO tab's top-left corner is the LFO's pin. Drag it onto a knob to make that knob
+the LFO's destination; it sets PAGE and DEST. The pointer is an open hand over the ring and a closed
+hand while it holds the pin.
+- While you drag, the knob under the pin is already the destination, so you hear it. Dropping
+  keeps it. Over anything else the LFO points where it did before. Dropping there, pressing Esc or
+  closing the editor leaves it so.
+- A tab under the pin opens its LFO's knobs, so one LFO can go to another's, or to its own. When the drag
+  ends, the pin's own tab shows again.
+- **PTCH** has no knob, so a spot for it appears beside the tabs during the drag. It keeps DEST's
+  range if the LFO was on PTCH already, else sets 2OCT. Everything the pin cannot go to is gray.
+- While a trig is held, the pin writes PAGE and DEST locks to the held steps instead. If the holds
+  change, the drag ends there.
+- The whole drag is one undo step, "LFO1 to FILT BASE". The host is not told of the knobs passed over,
+  so they are not recorded as automation. Nor is the drop: the host reads the new PAGE and DEST, as after a preset.
+
 On a knob, the needle is the stored value. An amber arc goes to a lock sounding
 now, and a violet arc shows what the host's modulation adds.
 
@@ -145,7 +160,7 @@ filter envelope and the LFOs, and ends locks.
 | **CLR LOCKS** | Remove all locks from the held steps |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
 | **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus; off, every key but Esc stays with the host. |
-| **Esc** | Close the SETUP window if one is open, else release every latched trig, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
+| **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
 TRK tabs. Each opens a small window over the LFO page with two rows of **PAGE**,
@@ -468,7 +483,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again. All three also pass
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

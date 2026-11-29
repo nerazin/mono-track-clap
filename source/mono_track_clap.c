@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.8.7", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.9.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -1215,17 +1215,26 @@ void mt_ui_begin(const clap_plugin_t *p, int id) {
    atomic_fetch_or_explicit(&s->ui_flag[id], (uint8_t)(UI_WANT | UI_TOUCH), memory_order_acq_rel);
    ui_request_flush(s);
 }
-void mt_ui_set(const clap_plugin_t *p, int id, double x) {
+void mt_ui_try(const clap_plugin_t *p, int id, double x) {
    Plugin *s = p->plugin_data;
    x = clamp(x, lo_of(id), hi_of(id));
    if (stepped(id)) x = round(x);
    if (id < MT_LOCKS && x != value(s, id)) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
    set_value(s, id, x);
-   atomic_fetch_or_explicit(&s->ui_flag[id], (uint8_t)UI_DIRTY, memory_order_acq_rel);
    if (list_field(id) == L_PAGE) {
       atomic_store(&s->text_dirty, true);
       if (s->host->request_callback) s->host->request_callback(s->host);
    }
+}
+void mt_ui_tried(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
+   if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+}
+void mt_ui_set(const clap_plugin_t *p, int id, double x) {
+   Plugin *s = p->plugin_data;
+   mt_ui_try(p, id, x);
+   atomic_fetch_or_explicit(&s->ui_flag[id], (uint8_t)UI_DIRTY, memory_order_acq_rel);
    ui_request_flush(s);
 }
 void mt_ui_end(const clap_plugin_t *p, int id) {

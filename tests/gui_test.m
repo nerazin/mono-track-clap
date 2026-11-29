@@ -32,6 +32,10 @@
  *  - the size: saved in the state but not in a preset, not moved by a load once the editor was
  *    opened, marked dirty once when a resize has paused and never by opening; SET AS DEFAULT SIZE
  *    makes new instances and old states open at it, and a bad settings file is the design size
+ *  - an LFO's pin, dragged from its tab: the knob under it is the LFO's PAGE and DEST at once, the
+ *    host hearing of it only at the drop, as one undo step; dropped on nothing, or with Esc, or when
+ *    the editor closes, it is as before; while a step is held it writes that step's locks; the
+ *    pointer is a closed hand meanwhile
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
  *  - Esc drops a value being typed, else closes a setup window, else lets go of every latched
@@ -56,7 +60,8 @@ enum { PAT = 8 + 8 * NPARAM, LOCKS = PAT + 10, WIDTH = LOCKS + UI_STEPS * UI_LOC
 
 static int flushes, begins, ends, values;
 static void host_flush(const clap_host_params_t *x);
-static void h_rescan(const clap_host_t *h, clap_param_rescan_flags f) { (void)h; (void)f; }
+static int rescans;   /* of the values */
+static void h_rescan(const clap_host_t *h, clap_param_rescan_flags f) { (void)h; rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0; }
 static void h_clear(const clap_host_t *h, clap_id i, clap_param_clear_flags f) { (void)h; (void)i; (void)f; }
 static void h_flush(const clap_host_t *h) { (void)h; ++flushes; }
 static const clap_host_params_t host_params = {h_rescan, h_clear, h_flush};
@@ -100,7 +105,13 @@ static const void *host_ext(const clap_host_t *h, const char *id) {
         : !strcmp(id, CLAP_EXT_STATE) ? (const void *)&host_state : !strcmp(id, CLAP_EXT_GUI) ? (const void *)&host_gui : NULL;
 }
 static void host_cb(const clap_host_t *h) { (void)h; }
-static const clap_host_t host = {CLAP_VERSION_INIT, NULL, "test", "", "", "1", host_ext, host_cb, host_cb, host_cb};
+static int callbacks;   /* request_callback */
+static void h_callback(const clap_host_t *h) { (void)h; ++callbacks; }
+static const clap_host_t host = {CLAP_VERSION_INIT, NULL, "test", "", "", "1", host_ext, host_cb, host_cb, h_callback};
+
+/* a host without undo */
+static const void *plain_ext(const clap_host_t *h, const char *id) { return strcmp(id, CLAP_EXT_UNDO) ? host_ext(h, id) : NULL; }
+static const clap_host_t plain = {CLAP_VERSION_INIT, NULL, "plain", "", "", "1", plain_ext, host_cb, host_cb, host_cb};
 
 static const clap_host_t bitwig = {CLAP_VERSION_INIT, NULL, "Bitwig Studio", "", "", "6.1", host_ext, host_cb, host_cb, host_cb};
 /* Bitwig's window closes later, as its delegate tells the rest of Bitwig */
@@ -325,9 +336,9 @@ static void setp(int id, double v) {
    in.api.ctx = &in;
    PA->flush(P, &in.api, &out);
 }
+static float outL[256], outR[256];   /* what it played */
 static void process(const clap_event_header_t *e, double beats, bool playing) {
-   static float a[256], b[256];
-   float *data[2] = {a, b};
+   float *data[2] = {outL, outR};
    One in = {{NULL, one_size, one_get}, e};
    in.api.ctx = &in;
    clap_audio_buffer_t o;
@@ -1380,6 +1391,390 @@ int main(int argc, char **argv) {
       g->destroy(P);
       [W close];
       P->destroy(P);
+   }
+
+   /* the LFO pin */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the pin");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "pin gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "pin parent/show");
+      V = W.contentView.subviews.firstObject;
+      flush();
+      void (^grab)(int) = ^(int l) { mouse(NSEventTypeLeftMouseDown, 983 + 76 * l, 22, 0, 1); pump(); };
+      void (^over)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) { mouse(NSEventTypeLeftMouseDragged, x, y, 0, 1); pump(); };
+      void (^drop)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) { mouse(NSEventTypeLeftMouseUp, x, y, 0, 1); pump(); };
+      BOOL (^points)(int, int, int) = ^BOOL(int l, int page, int dest) { return val(P_LFO + 8 * l) == page && val(P_LFO + 8 * l + 1) == dest; };
+      int (^tab)(void) = ^int { return [[V valueForKey:@"_tab"] intValue]; };
+      int (^dragging)(void) = ^int { return [[V valueForKey:@"_pin"] intValue] >= 0; };
+      NSEvent *const escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                             characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+      BOOL (^esc)(void) = ^BOOL { const BOOL took = ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape]; pump(); return took; };
+      const NSRect column = NSMakeRect(1220, 0, 148, 388), row = NSMakeRect(0, 275, 1210, 113), ptch = NSMakeRect(912, 19, 56, 22);
+      const uint64_t rest = rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H));
+      const int lit = brightIn(column) + brightIn(row);
+      undoSteps = undoCancels = begins = ends = values = rescans = hides = dirties = callbacks = 0;
+
+      /* hovering a knob applies it at once, unknown to the host; dropping keeps it, as one undo step */
+      CHECK(points(0, 0, 4), "LFO1 starts at PTCH 2OCT");
+      grab(0);
+      CHECK(dragging() && undoOpen == 1 && points(0, 0, 4), "grabbed");
+      over(kx(1, 5), ky(5));
+      CHECK(points(0, 2, 5), "over AMP VOL: %g %g", val(P_LFO), val(P_LFO + 1));
+      CHECK(callbacks > 0, "DEST reads differently on another PAGE, and the host is not told");
+      shot(dir, "20_pin");
+      CHECK(blue(NSMakeRect(kx(1, 5) - 26, 250, 52, 12)) > 40, "the knob is not outlined");
+      CHECK(blue(NSMakeRect(kx(1, 5) + 100, 60, 300, 180)) > 100, "no cable");
+      CHECK(brightIn(column) + brightIn(row) < lit / 4, "the rest is not gray: %d of %d", brightIn(column) + brightIn(row), lit);
+      CHECK(blue(ptch) > 50, "no PTCH spot");
+      over(kx(3, 7), ky(7));
+      CHECK(points(0, 4, 7), "over EFX DWID");
+      flush();
+      CHECK(!begins && !ends && !values && !rescans && !undoSteps, "the host hears of a hover: %d %d %d, %d rescans, %d steps", begins, ends, values, rescans, undoSteps);
+      over(kx(2, 0), ky(0));
+      drop(kx(2, 0), ky(0));
+      flush();
+      CHECK(!dragging() && points(0, 3, 0) && !values, "dropped on FILT BASE: %g %g", val(P_LFO), val(P_LFO + 1));
+      CHECK(undoSteps == 1 && !undoOpen && !undoCancels && rescans == 1 && !strcmp(undoName, "LFO1 to FILT BASE"), "one step: %d, open %d, %d rescans, %s", undoSteps, undoOpen, rescans, undoName);
+      CHECK(dirties == 0, "mark_dirty beside the undo step");
+      /* dropped on nothing, it is as before; so is the editor */
+      grab(0);
+      over(kx(0, 3), ky(3));
+      CHECK(points(0, 1, 3), "over SYN 1FB");
+      over(4, 300);
+      CHECK(points(0, 3, 0), "over nothing it is as before: %g %g", val(P_LFO), val(P_LFO + 1));
+      over(kx(0, 3), ky(3));
+      drop(4, 300);
+      CHECK(points(0, 3, 0) && undoSteps == 1 && undoCancels == 1 && !undoOpen && rescans == 1, "dropped on nothing: %d steps, %d cancels, %d rescans", undoSteps, undoCancels, rescans);
+      grab(0);
+      over(kx(1, 5), ky(5));
+      drop(kx(1, 5), ky(5));
+      grab(0);
+      over(940, 30);
+      CHECK(points(0, 0, 4), "PTCH's spot takes DEST's default range");
+      drop(940, 30);
+      CHECK(points(0, 0, 4) && undoSteps == 3 && !strcmp(undoName, "LFO1 to PTCH"), "dropped on PTCH: %s", undoName);
+      CHECK(rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H)) == rest, "something of the drag stays drawn");
+      /* dropped where it already was, nothing changed */
+      grab(0);
+      over(940, 30);
+      drop(940, 30);
+      CHECK(undoSteps == 3 && !undoOpen && rescans == 3, "a step for no change");
+      setp(P_LFO + 1, 6);
+      grab(0);
+      over(kx(1, 5), ky(5));
+      over(940, 30);
+      CHECK(points(0, 0, 6), "PTCH keeps the range it had: %g", val(P_LFO + 1));
+      drop(4, 300);
+      CHECK(points(0, 0, 6), "and as before");
+      setp(P_LFO + 1, 4);
+
+      /* every knob of every page, from each LFO */
+      for (int l = 0; l < 3; ++l)
+         for (int page = 1; page <= 7; ++page)
+            for (int k = 0; k < 8; ++k) {
+               const int s = page <= 4 ? page - 1 : 4;
+               grab(l);
+               CHECK(tab() == l, "grabbing selects the tab");
+               if (page > 4) { over(976 + 76 * (page - 5) + 50, 32); CHECK(tab() == page - 5 && points(l, 0, 4), "over LFO%d's tab: %d", page - 4, tab()); }
+               over(kx(s, k), ky(k));
+               CHECK(points(l, page, k), "LFO%d over page %d knob %d: %g %g", l + 1, page, k, val(P_LFO + 8 * l), val(P_LFO + 8 * l + 1));
+               const int steps = undoSteps;
+               drop(kx(s, k), ky(k));
+               char want[64];
+               clap_param_info_t pi;
+               PA->get_info(P, (uint32_t)(8 * (page - 1) + k), &pi);
+               snprintf(want, sizeof want, "LFO%d to %s", l + 1, pi.name);
+               CHECK(points(l, page, k) && tab() == l && undoSteps == steps + 1 && !strcmp(undoName, want), "dropped: tab %d, %s", tab(), undoName);
+               setp(P_LFO + 8 * l, 0);
+               setp(P_LFO + 8 * l + 1, 4);
+            }
+      /* nothing else is a target, and nothing else is pressed by it */
+      {
+         const Buf before = save();
+         const struct { CGFloat x, y; } no[] = {
+            {1288, 12 + 24}, {1288, 12 + 53 + 29}, {1288, 12 + 53 * 2 + 29}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24},
+            {1288, 12 + 53 * 5 + 29}, {1288, 12 + 53 * 6 + 29}, {padx(0), PADY}, {966, 307}, {1094, 307}, {1174, 307}, {1174, 359},
+            {960, 359}, {1007, 359}, {1065, 359}, {130, 27}, {850, 27}, {250, 7}, {-300, 100}, {700, 900}, {1013 + 40, 32}};
+         grab(1);
+         for (unsigned i = 0; i < sizeof no / sizeof no[0]; ++i) {
+            over(kx(0, 0), ky(0));
+            CHECK(points(1, 1, 0), "over a knob between");
+            over(no[i].x, no[i].y);
+            CHECK(points(1, 0, 4), "(%g, %g) is a target: %g %g", no[i].x, no[i].y, val(P_LFO + 8), val(P_LFO + 9));
+         }
+         drop(1288, 12 + 53 + 29);
+         const Buf after = save();
+         CHECK(before.n == after.n && !memcmp(before.d, after.d, before.n), "the drag pressed something");
+         CHECK([[V valueForKey:@"_setup"] intValue] == -1 && [[V valueForKey:@"_keys"] boolValue], "the drag pressed a button");
+      }
+      /* a click on the handle is a click on the tab; the rest of the tab still slides */
+      {
+         const int steps = undoSteps;
+         click(976 + 40, 32);
+         grab(2);
+         drop(983 + 152, 22);
+         CHECK(tab() == 2 && points(2, 0, 4) && undoSteps == steps && !undoOpen, "a click on the handle: tab %d", tab());
+         mouse(NSEventTypeLeftMouseDown, 976 + 30, 30, 0, 1);
+         CHECK(!dragging() && !undoOpen && tab() == 0, "the tab itself grabs the pin");
+         over(976 + 76 + 6, 22);
+         CHECK(!dragging() && tab() == 1, "sliding over a handle");
+         over(kx(2, 0), ky(0));
+         drop(kx(2, 0), ky(0));
+         CHECK(points(0, 0, 4) && points(1, 0, 4), "a slide assigned an LFO");
+      }
+      /* Esc puts it back and closes nothing; the rest of the drag does nothing */
+      hideMode = 1;
+      grab(0);
+      over(kx(2, 1), ky(1));
+      CHECK(points(0, 3, 1), "over FILT WDTH");
+      {
+         const int steps = undoSteps;
+         CHECK(esc() && !dragging() && points(0, 0, 4) && !undoOpen && undoSteps == steps && !hides, "Esc in a drag: %d requests", hides);
+         over(976 + 76 + 40, 32);
+         CHECK(tab() == 0, "the rest of the drag slides the tabs");
+         over(kx(1, 1), ky(1));
+         drop(kx(1, 1), ky(1));
+         CHECK(points(0, 0, 4) && undoSteps == steps && val(P_AMP + 1) == 0, "the rest of the drag");
+         CHECK(esc() && hides == 1, "the next Esc");
+      }
+      /* closed or hidden in the middle, it was not dropped */
+      grab(0);
+      over(kx(2, 1), ky(1));
+      g->hide(P);
+      CHECK(!undoOpen && points(0, 0, 4) && !dragging(), "hidden in a drag: open %d, %g %g", undoOpen, val(P_LFO), val(P_LFO + 1));
+      g->show(P);
+      drop(kx(2, 1), ky(1));
+      CHECK(points(0, 0, 4), "dropped after hiding");
+      /* a scroll does not twist a knob under it */
+      grab(0);
+      over(kx(1, 2), ky(2));
+      {
+         const double dec = val(P_AMP + 2);
+         scroll(kx(1, 2), ky(2), 200, 0, 0, NO);
+         CHECK(val(P_AMP + 2) == dec, "a scroll in a drag");
+      }
+      drop(4, 300);
+
+      /* while steps are held, it writes their locks, and the kit stays */
+      right(padx(2), PADY);
+      right(padx(5), PADY);
+      grab(1);
+      over(kx(1, 5), ky(5));
+      CHECK(lockv(2, P_LFO + 8) == 2 && lockv(2, P_LFO + 9) == 5 && lockv(5, P_LFO + 8) == 2 && lockv(5, P_LFO + 9) == 5 && lockv(3, P_LFO + 8) == -1 && points(1, 0, 4),
+            "locks while over AMP VOL: %d %d", lockv(2, P_LFO + 8), lockv(2, P_LFO + 9));
+      over(4, 300);
+      CHECK(lockv(2, P_LFO + 8) == -1 && lockv(2, P_LFO + 9) == -1 && lockv(5, P_LFO + 9) == -1, "no lock over nothing");
+      over(kx(1, 5), ky(5));
+      {
+         const int steps = undoSteps, scans = rescans;
+         drop(kx(1, 5), ky(5));
+         CHECK(undoSteps == steps + 1 && !undoOpen && rescans == scans && !strcmp(undoName, "Lock LFO2 to AMP VOL"), "the locks' step: %d, %s", undoSteps - steps, undoName);
+      }
+      CHECK(lockv(2, P_LFO + 8) == 2 && lockv(5, P_LFO + 9) == 5 && points(1, 0, 4), "locks after the drop");
+      right(padx(5), PADY);
+      /* locks of their own come back, each step's */
+      grab(1);
+      over(kx(3, 1), ky(1));
+      CHECK(lockv(2, P_LFO + 8) == 4 && lockv(2, P_LFO + 9) == 1 && lockv(5, P_LFO + 8) == 2, "a lock replaced");
+      CHECK(esc() && lockv(2, P_LFO + 8) == 2 && lockv(2, P_LFO + 9) == 5 && [[V valueForKey:@"_heldLatch"] unsignedIntValue] == 1 << 2, "Esc puts the locks back, and only that");
+      drop(4, 300);
+      {
+         const int steps = undoSteps;
+         grab(1);
+         over(kx(1, 5), ky(5));
+         drop(kx(1, 5), ky(5));
+         CHECK(undoSteps == steps && !undoOpen, "a step for the same locks");
+      }
+      /* a lock on PTCH keeps its own range */
+      click(976 + 76 + 40, 32);
+      setp(P_LFO + 9, 1);
+      grab(1);
+      over(940, 30);
+      CHECK(lockv(2, P_LFO + 8) == 0 && lockv(2, P_LFO + 9) == 4, "a lock's PTCH: %d", lockv(2, P_LFO + 9));
+      drop(4, 300);
+      setp(P_LFO + 9, 4);
+      /* another hold in the middle ends it where it is, and the rest does nothing */
+      grab(1);
+      over(kx(2, 3), ky(3));
+      right(padx(7), PADY);
+      CHECK(!dragging() && !undoOpen && lockv(2, P_LFO + 8) == 3 && lockv(2, P_LFO + 9) == 3 && lockv(7, P_LFO + 8) == -1, "a hold in the middle: %d %d", lockv(2, P_LFO + 8), lockv(7, P_LFO + 8));
+      over(kx(0, 1), ky(1));
+      drop(kx(0, 1), ky(1));
+      CHECK(lockv(2, P_LFO + 8) == 3 && lockv(2, P_LFO + 9) == 3 && lockv(7, P_LFO + 8) == -1 && val(P_SYN + 1) == 64, "the rest of that drag");
+      right(padx(7), PADY);
+      right(padx(2), PADY);
+      /* a trig's key tapped during a drag is no tap */
+      key(NSEventTypeKeyDown, 18);
+      mouse(NSEventTypeLeftMouseDown, 983, 22, 0, 1);
+      mouse(NSEventTypeLeftMouseUp, 983, 22, 0, 1);
+      key(NSEventTypeKeyUp, 18);
+      pump();
+      CHECK(trigs() == 0, "the holds toggled a trig: %llx", (unsigned long long)trigs());
+      /* the drag shows, and its end clears it, without the mouse moving */
+      {
+         Method m = class_getInstanceMethod(V.class, @selector(setNeedsDisplay:));
+         void (*real)(id, SEL, BOOL) = (void *)method_getImplementation(m);
+         __block int redraws = 0;
+         method_setImplementation(m, imp_implementationWithBlock(^(id v, BOOL on) { redraws += on; real(v, @selector(setNeedsDisplay:), on); }));
+         mouse(NSEventTypeLeftMouseDown, 983, 22, 0, 1);
+         CHECK(redraws, "the drag's start is not drawn");
+         redraws = 0;
+         CHECK(esc() && redraws, "the drag's end is not drawn");
+         method_setImplementation(m, (IMP)real);
+         drop(983, 22);
+      }
+      /* the pointer is a closed hand while it holds the pin, an open one over a pin, and the arrow elsewhere */
+      {
+         NSCursor *const shut = NSCursor.closedHandCursor, *const open = NSCursor.openHandCursor, *const arrow = NSCursor.arrowCursor;
+         BOOL (^pointer)(NSCursor *) = ^BOOL(NSCursor *c) { return NSCursor.currentCursor == c; };
+         __block int resets = 0;
+         Method m = class_getInstanceMethod(NSWindow.class, @selector(invalidateCursorRectsForView:));
+         void (*real)(id, SEL, NSView *) = (void *)method_getImplementation(m);
+         method_setImplementation(m, imp_implementationWithBlock(^(id w, NSView *v) { resets += v == V; real(w, @selector(invalidateCursorRectsForView:), v); }));
+         NSMutableArray *rects = [NSMutableArray array];
+         SEL add = @selector(addCursorRect:cursor:);
+         CHECK(class_addMethod(V.class, add, imp_implementationWithBlock(^(id v, NSRect a, NSCursor *c) { (void)v; [rects addObject:@[[NSValue valueWithRect:a], c]]; }),
+                               method_getTypeEncoding(class_getInstanceMethod(NSView.class, add))), "hook");
+         NSArray *(^cursorRects)(void) = ^NSArray *{ [rects removeAllObjects]; [V resetCursorRects]; return [rects copy]; };
+         NSArray *ring = @[@[[NSValue valueWithRect:NSMakeRect(977, 16, 13, 14)], open], @[[NSValue valueWithRect:NSMakeRect(1053, 16, 13, 14)], open],
+                           @[[NSValue valueWithRect:NSMakeRect(1129, 16, 13, 14)], open]];
+         NSArray *hold = @[@[[NSValue valueWithRect:V.bounds], shut]];
+         CHECK([cursorRects() isEqual:ring], "an open hand over each ring");
+         for (int l = 0; l < 3; ++l) {
+            [arrow set];
+            resets = 0;
+            mouse(NSEventTypeLeftMouseDown, 983 + 76 * l, 22, 0, 1);
+            CHECK(pointer(shut) && resets == 1 && [cursorRects() isEqual:hold], "no closed hand at the grab, %d resets", resets);
+            [arrow set];   /* something else's pointer does not last */
+            over(kx(1, 5), ky(5));
+            CHECK(pointer(shut), "no closed hand over a knob");
+            over(4, 300);
+            CHECK(pointer(shut), "no closed hand over nothing");
+            over(983 + 76 * l, 22);
+            CHECK(pointer(shut), "no closed hand over the ring it came from");
+            over(-300, 100);
+            CHECK(pointer(shut), "no closed hand outside the window");
+            resets = 0;
+            drop(4, 300);
+            CHECK(pointer(arrow) && resets == 1 && [cursorRects() isEqual:ring], "a hand after the drop, %d resets", resets);
+         }
+         grab(0);
+         over(kx(1, 5), ky(5));
+         CHECK(esc() && pointer(arrow) && [cursorRects() isEqual:ring], "a hand after Esc");
+         over(kx(1, 2), ky(2));
+         CHECK(pointer(arrow), "the rest of the drag has a hand");
+         drop(4, 300);
+         for (int l = 0; l < 3; ++l) {
+            grab(0);
+            drop(983 + 76 * l, 22);
+            CHECK(pointer(open), "no open hand when let go over a ring");
+         }
+         grab(0);
+         over(kx(1, 5), ky(5));
+         right(padx(7), PADY);
+         CHECK(!dragging() && pointer(arrow), "a hand after a hold ended it");
+         right(padx(7), PADY);
+         drop(4, 300);
+         CHECK(points(0, 2, 5), "kept by the hold");
+         setp(P_LFO, 0);
+         setp(P_LFO + 1, 4);
+         grab(0);
+         over(kx(1, 5), ky(5));
+         g->hide(P);
+         CHECK(pointer(arrow), "a hand after hiding");
+         g->show(P);
+         [arrow set];
+         over(kx(1, 5), ky(5));
+         drop(kx(1, 5), ky(5));
+         click(976 + 40, 32);
+         CHECK(pointer(arrow), "a hand without a drag");
+         class_replaceMethod(V.class, add, method_getImplementation(class_getInstanceMethod(NSView.class, add)), method_getTypeEncoding(class_getInstanceMethod(NSView.class, add)));
+         method_setImplementation(m, (IMP)real);
+      }
+      /* a lock sounding on PAGE gives way to the pin, as to a knob */
+      {
+         const MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
+         CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
+         process(NULL, 2.0 / 4, true);
+         process(NULL, 2.0 / 4 + 0.01, true);
+         CHECK(ui->active[P_LFO + 8] == 3, "step 3's lock sounds: %d", ui->active[P_LFO + 8]);
+         grab(1);
+         over(kx(1, 5), ky(5));
+         CHECK(ui->active[P_LFO + 8] == -1 && ui->active[P_LFO + 9] == -1, "the lock sounds on under the pin: %d", ui->active[P_LFO + 8]);
+         drop(4, 300);
+         process(NULL, 0, false);
+         /* and it is heard: LFO1 at its deepest swings a held note's level while it hovers on AMP VOL */
+         double (^swing)(void) = ^double(void) {
+            double lo = 1e9, hi = 0;
+            for (int i = 0; i < 60; ++i) {
+               process(NULL, 0, false);
+               double e = 1e-9;
+               for (int k = 0; k < 256; ++k) e += outL[k] * outL[k];
+               if (i >= 8) { lo = fmin(lo, e); hi = fmax(hi, e); }   /* past the last setting's tail */
+            }
+            return sqrt(hi / lo);
+         };
+         setp(P_AMP + 2, 127);
+         setp(P_LFO + 4, 6);
+         setp(P_LFO + 7, 127);
+         setp(P_LFO + 1, 0);
+         const clap_event_note_t on = {{sizeof on, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 60, 1.0};
+         process(&on.header, 0, false);
+         grab(0);
+         const double still = swing();
+         over(kx(1, 5), ky(5));
+         const double heard = swing();
+         over(4, 300);
+         const double after = swing();
+         CHECK(still < 3 && heard > 10 && after < 3, "the hover is not heard: level swings %.2f, %.2f over AMP VOL, %.2f after", still, heard, after);
+         drop(4, 300);
+         P->stop_processing(P);
+         P->deactivate(P);
+      }
+      /* a setup window covers the tabs */
+      click(1288, 12 + 53 + 29);
+      grab(0);
+      CHECK(!dragging() && !undoOpen, "a pin grabbed under a setup window");
+      drop(983, 22);
+      CHECK([[V valueForKey:@"_setup"] intValue] == -1, "the click outside closes it");
+      g->destroy(P);
+      [W close];
+      P->destroy(P);
+
+      /* closing the editor in a drag; a host without undo; an unused knob */
+      P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.phaser");
+      CHECK(P && P->init(P), "create PHASER for the pin");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw2 = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw2) && g->show(P), "PHASER gui");
+      V = W.contentView.subviews.firstObject;
+      dirties = rescans = 0;
+      grab(0);
+      over(kx(0, 5), ky(5));
+      CHECK(points(0, 1, 5), "over PHASER's WID");
+      over(kx(0, 6), ky(6));
+      CHECK(points(0, 0, 4), "an unused knob is a target: %g %g", val(P_LFO), val(P_LFO + 1));
+      over(kx(0, 0), ky(0));
+      drop(kx(0, 0), ky(0));
+      CHECK(points(0, 1, 0) && dirties == 1 && rescans == 1, "dropped in a host without undo: dirty %d, %d rescans", dirties, rescans);
+      grab(0);
+      over(kx(0, 1), ky(1));
+      CHECK(points(0, 1, 1), "over PHASER's second knob");
+      g->destroy(P);
+      V = nil;
+      CHECK(points(0, 1, 0) && dirties == 1, "destroyed in a drag: %g %g", val(P_LFO), val(P_LFO + 1));
+      [W close];
+      P->destroy(P);
+      hides = hideMode = 0;
    }
 
    /* every machine's title */
