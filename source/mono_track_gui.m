@@ -13,6 +13,10 @@
  * Each colour has one meaning: white value, amber lock, violet host modulation,
  * red trig, green trigless step, blue a MIDI note landing on a step.
  *
+ * While REC is on and the host plays, turning a knob locks the nearest step instead of moving
+ * the kit value, a knob held down locks every step the playhead comes to, and ERASE held
+ * clears them, as in the unit's LIVE RECORDING.
+ *
  * The 16 pads show one page of the pattern's up to 64 steps; SCALE picks the page,
  * the length and the speed, as the unit's SCALE key and SCALE SETUP window do.
  * SPDX-License-Identifier: GPL-3.0-only */
@@ -30,9 +34,9 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_10_2
+#define MTEditorView MonoTrackEditorView_0_11_1
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
 enum { S_VEL = 5, S_KEY = 6 };
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
@@ -45,6 +49,7 @@ static const unsigned short kKeyCode[16] = {18, 19, 20, 21, 23, 22, 26, 28, 12, 
 static const double kTapSeconds = 0.25;   /* shorter is a tap (toggles the trig), longer only shows the step */
 static const double kNoteFade = 0.7;      /* seconds a MIDI note's line takes to fade */
 static const double kScrollPause = 0.25;  /* a wheel idle this long has finished its scroll */
+static const double kScrollLift = 0.05;   /* fingers lifted this long ago, the scroll does not glide on */
 static const double kScrollSpan = 1000;   /* points of scroll that sweep a whole range (400 before 0.5.1) */
 static const double kPressFlash = 0.15;   /* seconds CPY or PST stays lit after a click */
 static const double kResizePause = 0.5;   /* seconds after which a resize has settled */
@@ -254,7 +259,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
    int _dragCtl, _dragId;
-   BOOL _dragMoved, _dragGesture, _scrollIsLock, _scrollDead;
+   BOOL _dragMoved, _dragGesture, _dragRec, _scrollIsLock, _scrollRec, _scrollDead, _scrollTouch;
+   int _recValue;                        /* what a knob turned while recording locked last */
    unsigned _dragHeld, _scrollHeld;      /* the trigs held when this twist began */
    int _flashCtl;
    NSTimeInterval _flashAt, _scrollLast;
@@ -332,6 +338,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_SWITCH id:P_TRIG_LFO section:1 rect:NSMakeRect(1064, 294, 60, 26) label:"LFO"];
    [self add:C_SWITCH id:P_LOCK_END section:1 rect:NSMakeRect(1136, 294, 76, 26) label:"NOTE ENDS"];
    [self add:C_CLEAR id:0 section:0 rect:NSMakeRect(1136, 346, 76, 26) label:"CLR LOCKS"];
+   [self add:C_REC id:0 section:0 rect:NSMakeRect(1136, 324, 34, 18) label:"REC"];
+   [self add:C_ERASE id:0 section:0 rect:NSMakeRect(1173, 324, 39, 18) label:"ERASE"];
    [self add:C_LEN id:0 section:0 rect:NSMakeRect(936, 346, 48, 26) label:"LEN"];
    [self add:C_SPEED id:0 section:0 rect:NSMakeRect(988, 346, 38, 26) label:NULL];
    static const char *const pages[4] = {"1", "2", "3", "4"};
@@ -376,10 +384,19 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    return -1;
 }
 - (int)activeLock:(int)ident { return ident < UI_LOCKS ? atomic_load_explicit(&_ui->active[ident], memory_order_relaxed) : -1; }
+- (BOOL)armed { return atomic_load_explicit(&_ui->rec, memory_order_relaxed); }
+- (BOOL)recording { return [self armed] && [self playing] >= 0; }
+/* Where a knob starts from while recording: what sounds, without the modulation. */
+- (double)sounding:(int)ident {
+   const int live = atomic_load_explicit(&_ui->live[ident], memory_order_relaxed), a = live >= 0 ? live : [self activeLock:ident];
+   return a >= 0 ? a : [self base:ident];
+}
+/* A knob dragged, or scrolled while recording, which is the same. */
+- (BOOL)turning:(int)ident { return ident == _dragId || (_scrollRec && ident == _scrollId); }
 - (double)mod:(int)ident { return ident <= P_LEVEL ? atomic_load_explicit(&_ui->mod[ident], memory_order_relaxed) : 0; }
 /* Needle: the base, or while a step is held, what that step locks. A drag owns only this value. */
 - (double)shown:(int)ident {
-   if (ident == _dragId) return [self clampTo:ident value:_dragValue];   /* the float is only the drag's memory: a stepped knob shows its step */
+   if ([self turning:ident]) return [self clampTo:ident value:ident == _dragId ? _dragValue : _scrollValue];   /* the float is only the drag's memory: a stepped knob shows its step */
    const int lock = [self heldLock:ident];
    return lock >= 0 ? lock : [self base:ident];
 }
@@ -467,6 +484,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_CLEAR: [self drawClear:c]; break;
       case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: [self drawCopyButton:c index:i]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
+      case C_REC: case C_ERASE: [self drawRec:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
       case C_SIZE: [self drawSize:c]; break;
       case C_CLOSE:
@@ -614,7 +632,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
  * step locks it, the value it sets. */
 - (double)written:(int)ident {
    const double b = [self shown:ident];
-   return ident == _dragId || [self heldLock:ident] >= 0 ? b : [self effective:ident shown:b];
+   return [self turning:ident] || [self heldLock:ident] >= 0 ? b : [self effective:ident shown:b];
 }
 - (void)valueOf:(const Ctl *)c text:(char *)text {
    const int ident = [self paramOf:c];
@@ -673,6 +691,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 }
 - (void)hoverAt:(NSEvent *)e { [self setHover:[self valueHit:[self convertPoint:e.locationInWindow fromView:nil]]]; }
 - (void)mouseMoved:(NSEvent *)e {
+   _scrollTouch = NO;   /* no finger scrolls while the pointer moves: no hold is left on if its end never came */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
    else [self hoverAt:e];
 }
@@ -693,7 +712,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const Ctl *c = &_c[i];
    const int ident = [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
-   _params->value_to_text(_p, (clap_id)ident, [self shown:ident], t, sizeof t);
+   _params->value_to_text(_p, (clap_id)ident, [self turns:ident] ? [self sounding:ident] : [self shown:ident], t, sizeof t);
    char *time = isTimed(ident) ? strstr(t, " (") : NULL;
    if (time) *time = 0;   /* a time typed replaces it, so it has none */
    [self endScroll];
@@ -751,6 +770,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
             if (cycle && mult != [self multOf:_fieldId step:t]) atomic_store_explicit(&_ui->lock[t][_fieldId - 1], (int8_t)mult, memory_order_relaxed);
          }
       [self changed:"Lock" param:_fieldId];
+   } else if (ok && [self turns:_fieldId]) {
+      if (cycle && mult != (int)lrint([self sounding:_fieldId - 1])) mt_ui_rec_turn(_p, _fieldId - 1, mult);
+      mt_ui_rec_turn(_p, _fieldId, v);
    } else if (cycle && mult != [self multOf:_fieldId step:-1]) {   /* two parameters in one undo step, as the pin's drop */
       char name[32];
       snprintf(name, sizeof name, "LFO%d MULT and SPD", (_fieldId - P_LFO) / 8 + 1);
@@ -909,6 +931,17 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    const BOOL same = [self sizeIsDefault];
    if (!same) snprintf(t, sizeof t, "SET %d%% AS DEFAULT SIZE", percent(self.frame.size.width));
    drawText(t, NSOffsetRect(c->r, 0, 2), 9, NSFontWeightRegular, C(same ? MUTED : TEXT, same ? 0.3 : 0.85), NSTextAlignmentLeft);
+}
+/* REC is red while armed and flashes while it records, as the unit's LED; ERASE is there only then. */
+- (BOOL)recLit { return [self recording] && !([self playing] & 2); }
+- (void)drawRec:(const Ctl *)c {
+   const BOOL erase = c->kind == C_ERASE, on = [self armed];
+   const BOOL lit = erase ? on && atomic_load_explicit(&_ui->erase, memory_order_relaxed) : [self recLit];
+   NSColor *color = on ? C(TRIG, 1) : erase ? C(LINE, 1) : C(MUTED, 0.8);
+   if (lit) fillRound(c->r, 3, color);
+   else strokeRound(c->r, 3, 1, color);
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 3, c->r.size.width, 13), 9, NSFontWeightSemibold,
+            lit ? C(DARK, 1) : on ? C(TRIG, 1) : erase ? C(MUTED, 0.4) : C(TEXT, 0.85), NSTextAlignmentCenter);
 }
 /* The pads show another page: what was held on this one is let go. */
 - (void)showPage:(int)k {
@@ -1130,7 +1163,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
          [self valueOf:c text:t];
          h = mixText(h, t);
       }
-      return mix(mix(h, [self held] != 0), ident == _dragId);
+      return mix(mix(h, [self held] != 0), [self turning:ident]);
    }
    case C_SWITCH: case C_KEYS: return mix(h, [self switchOn:c]);
    case C_SETUP: return mix(h, _setup == c->id);
@@ -1139,6 +1172,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const BOOL shown = [self copyButtonShown:c];
       return mix(mix(h, shown), shown ? [self copyButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
    }
+   case C_REC: return mix(mix(h, [self armed]), [self recLit]);
+   case C_ERASE: return mix(mix(h, [self armed]), atomic_load_explicit(&_ui->erase, memory_order_relaxed));
    case C_SIZE: return mix(mix(h, [self sizeIsDefault]), percent(self.frame.size.width));
    case C_LEN: return mix(h, [self length]);
    case C_SPEED: return mix(h, atomic_load_explicit(&_ui->speed, memory_order_relaxed));
@@ -1158,7 +1193,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)tick:(id)sender {
    (void)sender;
-   if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil) [self endScroll];
+   if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil && !(_scrollRec && _scrollTouch)) [self endScroll];
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
    if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
    [self checkHolds];
@@ -1248,6 +1283,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
+   mt_ui_rec(_p, NO);
    [self sizeSettled];
    self.needsDisplay = YES;
 }
@@ -1259,21 +1295,24 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)endDrag {
    if (_dragGesture) mt_ui_end(_p, _dragId);
-   _dragGesture = NO;
+   if (_dragRec) mt_ui_rec_hold(_p, -1, 0);
+   _dragGesture = _dragRec = NO;
    _dragCtl = _dragId = -1;
    mt_ui_change_end(_p);
 }
 - (void)endScroll {
-   if (_scrollId >= 0 && !_scrollIsLock) mt_ui_end(_p, _scrollId);
+   if (_scrollId >= 0 && !_scrollIsLock && !_scrollRec) mt_ui_end(_p, _scrollId);
    if (_scrollId >= 0 && _scrollIsLock) mt_ui_change_end(_p);
+   if (_scrollId >= 0 && _scrollRec) mt_ui_rec_hold(_p, -1, 0);
    _scrollId = -1;
 }
-/* A twist belongs to the trigs held when it began. When they change, the rest of it
+/* A twist belongs to the trigs held when it began, and to the recording. When they change, the rest of it
  * does nothing, so a trackpad's momentum cannot spill from a lock into the kit value,
- * or from the kit value into a lock. */
+ * or from the kit value into a lock. One begun before the recording stays the kit's. */
 - (void)checkHolds {
    const unsigned h = [self held];
-   if (_dragId >= 0 && h != _dragHeld) [self endDrag];
+   if (_dragId >= 0 && (h != _dragHeld || (_dragRec && ![self recording]))) [self endDrag];
+   if (_scrollId >= 0 && _scrollRec && ![self recording]) { [self endScroll]; _scrollDead = YES; }
    if (_pin >= 0 && h != _dragHeld) [self endPin:YES];
    if (h != _scrollHeld) { [self endScroll]; _scrollDead = YES; }
 }
@@ -1443,6 +1482,22 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _edited |= h;
    [self changed:"Unlock" param:ident];
 }
+/* Whether a knob moved now records: the kit's lockable ones do. */
+- (BOOL)turns:(int)ident { return ident < UI_LOCKS && ![self held] && [self recording]; }
+/* Taken by a press or a scroll, it locks the steps to come, turned or not, until let go. */
+- (double)take:(int)ident {
+   const double v = [self sounding:ident];
+   _recValue = (int)lrint(v);
+   mt_ui_rec_hold(_p, ident, v);
+   return v;
+}
+- (void)turn:(int)ident value:(double)v {
+   const int x = (int)lrint([self clampTo:ident value:v]);
+   if (x == _recValue) return;
+   _recValue = x;
+   mt_ui_rec_hold(_p, ident, x);
+   mt_ui_rec_turn(_p, ident, x);
+}
 - (void)toggleTrig:(int)step {
    atomic_fetch_xor_explicit(&_ui->trig, 1ull << [self stepOf:step], memory_order_relaxed);
    mt_ui_pattern_changed(_p, "Trig");
@@ -1525,6 +1580,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       mt_ui_change_begin(_p);
       break;
    case C_KEYS: [self setKeys:!_keys]; break;
+   case C_REC: mt_ui_rec(_p, ![self armed]); break;
+   case C_ERASE:
+      if (![self armed]) break;
+      atomic_store_explicit(&_ui->erase, YES, memory_order_relaxed);   /* until mouseUp, or REC is off */
+      break;
    case C_SIZE:
       if (![self sizeIsDefault] && !saveDefaultWidth((uint32_t)lround(self.frame.size.width))) {
          logLine(@"could not save the default size in ~/Library/" SETTINGS);
@@ -1560,21 +1620,24 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
       if (mt_ui_unused(_p, ident)) return;
-      const BOOL lockEdit = [self held] && ident < UI_LOCKS;
+      [self endScroll];
+      const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
       if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { [self openField:i]; return; }
       if (e.clickCount == 2 && !lockEdit) {
-         mt_ui_set(_p, ident, _info[ident].default_value);
+         if (rec) mt_ui_rec_turn(_p, ident, _info[ident].default_value);
+         else mt_ui_set(_p, ident, _info[ident].default_value);
          return;
       }
-      _dragValue = [self shown:ident];
+      _dragValue = rec ? [self take:ident] : [self shown:ident];
       _dragCtl = i;
       _dragId = ident;
       _dragHeld = [self held];
       _dragLast = pt;
       _dragMoved = NO;
-      _dragGesture = !lockEdit;
-      if (!lockEdit) mt_ui_begin(_p, ident);
-      else mt_ui_change_begin(_p);   /* ended by mouseUp or endDrag */
+      _dragGesture = !lockEdit && !rec;
+      _dragRec = rec;
+      if (lockEdit) mt_ui_change_begin(_p);   /* ended by mouseUp or endDrag */
+      else if (!rec) mt_ui_begin(_p, ident);
       break;
    }
    }
@@ -1610,6 +1673,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _dragMoved = YES;
    _dragValue = fmin(fmax(_dragValue + delta * fine, info->min_value), info->max_value);   /* the float keeps slow drags moving through steps */
    if (_dragGesture) mt_ui_set(_p, _dragId, _dragValue);
+   else if (_dragRec) [self turn:_dragId value:_dragValue];
    else [self writeLock:_dragId value:_dragValue];
    [self tick:nil];
 }
@@ -1626,13 +1690,15 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self padUp:step];
    } else if (_dragId >= 0) {
       if (_dragGesture) mt_ui_end(_p, _dragId);
+      else if (_dragRec) mt_ui_rec_hold(_p, -1, 0);
       else if (!_dragMoved) {   /* click a knob while holding a trig: the unit's lock / unlock */
          if ([self heldLock:_dragId] >= 0) [self clearLock:_dragId];
          else [self writeLock:_dragId value:[self base:_dragId]];
       }
    }
+   atomic_store_explicit(&_ui->erase, NO, memory_order_relaxed);
    _dragCtl = _dragId = -1;
-   _dragGesture = NO;
+   _dragGesture = _dragRec = NO;
    mt_ui_change_end(_p);
    [self hoverAt:e];
    [self tick:nil];
@@ -1645,6 +1711,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self tick:nil];
 }
 - (void)scrollWheel:(NSEvent *)e {
+   _scrollTouch = (e.phase & (NSEventPhaseBegan | NSEventPhaseStationary | NSEventPhaseChanged)) != 0;
    if (_pin >= 0) return;
    const NSTimeInterval now = CACurrentMediaTime();
    const BOOL wheel = e.phase == NSEventPhaseNone && e.momentumPhase == NSEventPhaseNone;
@@ -1655,13 +1722,17 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _scrollDead = NO;
       _scrollHeld = [self held];
    }
+   if (_scrollRec) {   /* let go, and whether it glides on is known at once */
+      if (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) _scrollUntil = now + kScrollLift;
+      if (e.momentumPhase & (NSEventPhaseEnded | NSEventPhaseCancelled)) [self endScroll];
+   }
    [self checkHolds];
    const int i = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
    if (i >= 0 && _c[i].kind == C_LEN) {
       [self moveLength:e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 8) * 62 / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1)];
       return;
    }
-   if (_scrollDead) return;
+   if (_scrollDead || _dragRec) return;   /* one knob is held at a time */
    if (i < 0 || (_c[i].kind != C_KNOB && _c[i].kind != C_SLIDER)) return;
    const int ident = [self paramOf:&_c[i]];
    if (mt_ui_unused(_p, ident)) return;
@@ -1674,13 +1745,15 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self endScroll];
       _scrollId = ident;
       _scrollIsLock = lockEdit;
-      _scrollValue = [self shown:ident];
-      if (!lockEdit) mt_ui_begin(_p, ident);
-      else mt_ui_change_begin(_p);   /* ended by endScroll */
+      _scrollRec = [self turns:ident];
+      _scrollValue = _scrollRec ? [self take:ident] : [self shown:ident];
+      if (lockEdit) mt_ui_change_begin(_p);   /* ended by endScroll */
+      else if (!_scrollRec) mt_ui_begin(_p, ident);
    }
    _scrollUntil = now + kScrollPause;
    _scrollValue = fmin(fmax(_scrollValue + delta, info->min_value), info->max_value);   /* the float keeps small trackpad moves adding up */
    if (lockEdit) [self writeLock:ident value:_scrollValue];
+   else if (_scrollRec) [self turn:ident value:_scrollValue];
    else mt_ui_set(_p, ident, _scrollValue);
    [self tick:nil];
 }

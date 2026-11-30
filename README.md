@@ -165,9 +165,31 @@ filter envelope and the LFOs, and ends locks.
 | Click a knob while holding | Lock it at its value, or remove its lock |
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS** | Remove all locks from the held steps |
+| **REC** | Live recording: see below. |
+| **ERASE** (held, while REC is on) | Take the trig and all the locks off every step the playhead comes to. |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
 | **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. |
 | **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else let go of a selected page, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
+
+**REC** is the unit's LIVE RECORDING, for locks. While it is on and the host plays:
+- **Turning a knob** (dragged, scrolled, typed or reset) locks its value on the nearest step: this one in the step's first
+  half, the next one in its second. At 2X and 3/4X it turns to the next step after 2 of the step's 3 or 8 MIDI clocks, as the
+  unit does. A step with no trig becomes a trigless one.
+- **Holding a knob down** locks every step the playhead comes to, turned or not. Until it is let go, no old lock, note or
+  trig takes its value away.
+- **A scroll holds its knob as a drag does**: on a trackpad until the fingers are lifted and the glide after it has ended,
+  with a wheel until 0.25 s after the last notch. One knob is held at a time, so nothing scrolls while one is dragged.
+- **ERASE** is the unit's NO key. It goes first: a knob held down at the same time still locks the step.
+- **The host hears nothing of it.** The parameter stays where it is and no automation is written. What you turn sounds
+  at once, as a lock does, until a note or a trig ends it. A knob starts from what sounds, the host's modulation aside.
+- **With a step held**, a knob locks that step instead, as always. Switches, TRK LV and the SETUP windows are the host's as ever.
+- **The host's Stop ends recording**, as the unit's STOP does. So does REC, closing the editor, and loading a state. REC
+  pressed while the host is stopped waits for it to play. Until then knobs work as usual.
+- **One pass is one undo step**, told to the host when recording ends. If you edit the pattern in some other way
+  meanwhile, that edit's step has what was recorded up to it.
+- REC flashes while it records. It is not saved.
+
+Trigs are not recorded, since they play no notes yet.
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
 TRK tabs. Each opens a small window over the LFO page with two rows of **PAGE**,
@@ -431,6 +453,11 @@ the module ASSIGN, but on no remote-control page.
   input; INP A and INP B alone are not offered. SID and WAVE, which read a neighbour's pitch, are
   not among these machines. The output is the track's own, after its 24-bit
   limiter.
+- **Live recording** records locks only. On the unit a turn moves the kit's value too; here that is a parameter of the
+  host's, and it stays. In POLY the unit records only knobs held down, not turns; here both.
+  The unit's knobs turn without being held down; here a drag and a scroll both hold. The unit also has a limit of
+  62 locked parameters in a pattern, and after a start it records on the step it last recorded on until the middle
+  of the first step.
 - **The sequencer plays no notes.** Trigs and locks act on notes from MIDI. On
   the unit a trig also plays its own note, and MIDI notes do not end locks (turn
   NOTE ENDS off for that). Not included: step pitch, note-off trigs, separate
@@ -471,6 +498,7 @@ the module ASSIGN, but on no remote-control page.
 | POLY's voice allocator | the same | 200,000 note events | 0 differ |
 | Which locks a step sends, and returns to the kit | the same | 100,000 steps | 0 differ |
 | Locks applied to the words and LFOs | the same | 54,050 locks over 100,000 frames | 0 differ |
+| Live recording: the step a turn goes to, the steps a held knob and ERASE reach, and what they leave in the pattern, with length and speed changing at random | the main OS's clock routine, lock recorder and eraser, the same way, with the plug-in's own code | 1.2 M clocks, 300,166 turns, 130,273 steps with a knob held, 130,168 erased | 0 differ |
 | The playhead with length and speed changing at random (which step runs at each clock, and the counter's state) | the main OS's clock routine, the same way | 1.6 M clocks, 345,104 steps, 64,254 changes | 0 differ |
 | Which page a longer length fills, and from where | the main OS's length setter | 160,000 lengths, 29,821 fills | 0 differ |
 | The page fill: trigs ORed in, locks copied | the main OS's page copy | 3,200 copies | 0 differ |
@@ -539,7 +567,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
 size (in a temporary home folder), presses Esc through the application's event path, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other,
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can and checks that a scroll records as a drag does,
 and reads and types the LFO cycles and DTIM's echo. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. All three also pass

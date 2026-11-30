@@ -44,6 +44,10 @@
  *  - a right-click anywhere in the editor selects its window, and makes the app active where it is not
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
+ *  - REC: while the host plays, a knob turned, scrolled, typed into or reset locks the nearest step and not the
+ *    parameter, one held down, or being scrolled, locks every step that comes; a trackpad's scroll and a wheel's do and
+ *    look as a drag does, clock by clock; ERASE takes trigs and locks away; a pass is one undo
+ *    step; the host's stop, closing and a loaded state end it; with a step held knobs lock that step as ever
  *  - Esc drops a value being typed, else closes a setup window, else lets go of every latched
  *    trig, else asks the host to close the editor, with KEYBOARD CAPTURE on or off; not a repeat, not with a modifier, not another
  *    window's, not while hidden; the host may hide or destroy the editor inside its answer; in
@@ -2976,6 +2980,745 @@ int main(int argc, char **argv) {
          [W close];
          P->destroy(P);
       }
+   }
+
+   /* live recording */
+   for (int poly = 0; poly < 2; ++poly) {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create to record");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "rec gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "rec parent/show");
+      V = W.contentView.subviews.firstObject;
+      MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
+      if (poly) setp(P_POLY, 1);
+      flush();
+      CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
+      enum { BASE = P_FILT, VOL = P_AMP + 5, MULT = P_LFO + 4, SPD = P_LFO + 5 };
+      const CGFloat rx = 1153, ex = 1192, ry = 333, bx = kx(2, 0), by = ky(0), vx = kx(1, 5), vy = ky(5);
+      const NSEventType DOWN = NSEventTypeLeftMouseDown, DRAG = NSEventTypeLeftMouseDragged, UP = NSEventTypeLeftMouseUp;
+      __block int64_t now = -1;
+      void (^clocks)(int) = ^(int n) { for (; n > 0; --n) { ++now; process(NULL, (now + 0.3) / 24.0, true); } pump(); };   /* 6 a step */
+      void (^stop)(void) = ^{ process(NULL, 0, false); now = -1; };
+      BOOL (^armed)(void) = ^BOOL { return atomic_load(&ui->rec); };
+      int (^active)(int) = ^int(int id) { return atomic_load(&ui->active[id]); };
+      void (^clean)(void) = ^{ undoSteps = undoCancels = begins = ends = values = rescans = dirties = 0; undoName[0] = 0; };
+      BOOL (^quiet)(void) = ^BOOL { flush(); return !begins && !ends && !values && !undoSteps && !undoOpen && !undoCancels && !rescans && !dirties; };
+      void (^rec)(void) = ^{ click(rx, ry); };
+      BOOL (^empty)(void) = ^BOOL { for (int t = 0; t < UI_STEPS; ++t) for (int i = 0; i < UI_LOCKS; ++i) if (heard(t, i) >= 0) return NO; return YES; };
+      int (^locksOn)(int) = ^int(int step) { int n = 0; for (int i = 0; i < UI_LOCKS; ++i) n += heard(step, i) >= 0; return n; };
+      clean();
+
+      /* off: ERASE does nothing, a knob is the kit's while the host plays */
+      mouse(DOWN, ex, ry, 0, 1);
+      CHECK(!atomic_load(&ui->erase), "ERASE with REC off");
+      mouse(UP, ex, ry, 0, 1);
+      clocks(4);
+      drag(bx, by, -20);
+      flush();
+      CHECK(begins == 1 && ends == 1 && values >= 1 && val(BASE) > 10 && empty(), "REC off: %d gestures, BASE %g", begins, val(BASE));
+      stop();
+      setp(BASE, 20);
+      /* armed while stopped: still the kit's; nothing is said to the host */
+      clean();
+      rec();
+      CHECK(armed() && quiet(), "REC armed");
+      drag(bx, by, -20);
+      flush();
+      CHECK(begins == 1 && values >= 1 && val(BASE) > 30 && empty(), "armed, stopped: BASE %g", val(BASE));
+      setp(BASE, 20);
+      /* playing, a turn locks the nearest step and leaves the parameter */
+      clean();
+      clocks(2);   /* clock 1 of step 1 */
+      CHECK(atomic_load(&ui->rec_step) == 0, "the first half of step 1 records on it, not on %d", atomic_load(&ui->rec_step));
+      mouse(DOWN, bx, by, 0, 1);
+      CHECK(empty() && quiet() && active(BASE) == -1, "a press alone locks nothing");
+      mouse(DRAG, bx, by - 20, 0, 1);   /* 20 x 127 / 200 */
+      const int first = heard(0, BASE);
+      CHECK(first == 33 && locksOn(0) == 1 && locksOn(1) == 0 && val(BASE) == 20, "turned: %d, %d locks, BASE %g", first, locksOn(0), val(BASE));
+      clocks(1);
+      CHECK(active(BASE) == first, "it sounds: %d", active(BASE));
+      CHECK(quiet(), "the host hears of it: %d %d %d, %d steps", begins, ends, values, undoSteps);
+      clocks(1);   /* clock 3: the middle of the step */
+      CHECK(atomic_load(&ui->rec_step) == 1 && locksOn(1) == 0, "the second half records on step 2");
+      mouse(DRAG, bx, by - 40, 0, 1);
+      const int second = heard(1, BASE);
+      CHECK(second == 45 && heard(0, BASE) == first && locksOn(2) == 0, "turned on: %d, step 1 %d", second, heard(0, BASE));
+      /* held, it locks every step that comes, turned or not */
+      clocks(3);
+      CHECK(atomic_load(&ui->step) == 1 && heard(1, BASE) == second && locksOn(2) == 0, "step 2 begins");
+      clocks(4);
+      CHECK(locksOn(2) == 0, "step 3 is locked before it comes");
+      clocks(1);   /* the last clock before step 3 */
+      CHECK(heard(2, BASE) == second && locksOn(3) == 0, "held, step 3 is not locked: %d", heard(2, BASE));
+      clocks(6);
+      CHECK(heard(3, BASE) == second && locksOn(4) == 0, "held, step 4: %d", heard(3, BASE));
+      /* back to the first value within the lock's own step, and to the same one again: each counts */
+      mouse(DRAG, bx, by - 20, 0, 1);
+      CHECK(heard(3, BASE) == first, "turned back: %d", heard(3, BASE));
+      mouse(UP, bx, by - 20, 0, 1);
+      clocks(12);
+      CHECK(heard(3, BASE) == first && locksOn(4) == 0 && locksOn(5) == 0 && val(BASE) == 20 && quiet(), "let go, step 5: %d locks", locksOn(4));
+      /* pressed, not turned: the steps to come get what sounds; turned up and back, what it had counts as well */
+      mouse(DOWN, vx, vy, 0, 1);
+      clocks(6);
+      const int pressed = atomic_load(&ui->rec_step);
+      CHECK(heard(pressed, VOL) == 64 && locksOn((pressed + 1) % 16) == 0, "a knob only pressed: %d", heard(pressed, VOL));
+      mouse(DRAG, vx, vy - 20, 0, 1);
+      mouse(DRAG, vx, vy, 0, 1);
+      CHECK(heard(pressed, VOL) == 64, "up and back: %d", heard(pressed, VOL));
+      mouse(UP, vx, vy, 0, 1);
+      atomic_store(&ui->lock[pressed][VOL], -1);
+      /* a knob starts from what sounds, not from the parameter */
+      CHECK(active(BASE) == first, "the lock sounds on: %d", active(BASE));
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 8, 0, 1);
+      mouse(UP, bx, by - 8, 0, 1);
+      const int at5 = atomic_load(&ui->rec_step);
+      CHECK(heard(at5, BASE) == 38, "a turn from what sounds: %d", heard(at5, BASE));
+      atomic_store(&ui->lock[at5][BASE], -1);
+      /* the pass is one undo step, with all of it in the host's snapshot */
+      CHECK(quiet(), "before the pass ends");
+      shot(poly ? NULL : dir, "29_recording");
+      rec();
+      CHECK(!armed() && undoSteps == 1 && !undoOpen && !undoCancels && !dirties && !strcmp(undoName, "Record"), "a pass: %d steps, '%s'", undoSteps, undoName);
+      CHECK((int8_t)made.d[LOCKS + 1 * UI_LOCKS + BASE] == second && (int8_t)made.d[LOCKS + 3 * UI_LOCKS + BASE] == first && savedv(&made, BASE) == 20, "the snapshot");
+      rec();
+      rec();
+      CHECK(undoSteps == 1, "a pass with nothing in it: %d", undoSteps);
+      stop();
+      pump();
+
+      /* scrolled, on a trackpad or with a wheel, a knob does in all and looks as it does dragged: held, over old locks, trigs and a note */
+      {
+         typedef struct { int active, hold, lock[16]; uint64_t look; } Seen;
+         enum { TURNED = 40, ALL = 56 };
+         static Seen seen[3][ALL];
+         static const int move[10] = {4, 0, 4, 0, 0, -4, 0, 8, 0, 0};   /* points of a drag, five times as many of a scroll; a wheel's 10 pixels are a line, which is 8 points */
+         clap_event_param_mod_t mod = {{sizeof mod, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, 0}, VOL, NULL, -1, -1, -1, -1, 9};
+         for (int how = 0; how < 3; ++how) {   /* dragged, trackpad, wheel */
+            for (int t = 0; t < UI_STEPS; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], -1);
+            atomic_store(&ui->lock[3][VOL], 10);
+            atomic_store(&ui->lock[5][VOL], 120);
+            atomic_store(&ui->lock[8][VOL], 20);
+            atomic_store(&ui->trig, 0x114ull);
+            setp(VOL, 64);
+            clean();
+            rec();
+            process(&mod.header, 0, false);
+            clocks(2);
+            CGFloat y = vy;
+            if (!how) mouse(DOWN, vx, y, 0, 1);
+            for (int k = 0; k < ALL; ++k) {
+               const int d = k < TURNED ? move[k % 10] : 0;
+               if (!how) { if (d) mouse(DRAG, vx, y -= d, 0, 1); }
+               else if (d) {
+                  [V setValue:@(NSProcessInfo.processInfo.systemUptime) forKey:@"_scrollLast"];   /* however slow this machine is */
+                  scroll(vx, vy, how == 2 ? d * 25 / 4 : 5 * d, how == 2 ? 0 : k ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 0, how == 1);
+                  if (how == 2) [V setValue:@(NSProcessInfo.processInfo.systemUptime + 60) forKey:@"_scrollUntil"];
+               }
+               if (k == 11 && how < 2) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];   /* the fingers rest */
+               if (k == TURNED) {   /* let go */
+                  if (!how) mouse(UP, vx, y, 0, 1);
+                  else if (how == 1) scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+                  else [V setValue:@0 forKey:@"_scrollUntil"];
+                  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+                  pump();
+               }
+               clocks(1);
+               if (k == 21) {
+                  clap_event_note_t n = {{sizeof n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, 1, 0, 0, 60, 1};
+                  process(&n.header, (now + 0.6) / 24.0, true);
+                  n.header.type = CLAP_EVENT_NOTE_OFF;
+                  process(&n.header, (now + 0.6) / 24.0, true);
+               }
+               pump();
+               Seen *s = &seen[how][k];
+               memset(s, 0, sizeof *s);
+               s->active = active(VOL);
+               s->hold = atomic_load(&ui->rec_hold);
+               for (int t = 0; t < 16; ++t) s->lock[t] = heard(t, VOL);
+               s->look = rectHash(NSMakeRect(vx - 34, vy - 50, 68, 110));
+               const Seen *d0 = &seen[0][k];
+               int t = 0;
+               while (t < 15 && s->lock[t] == d0->lock[t]) ++t;
+               CHECK(!memcmp(s, d0, sizeof *s), "%s, clock %d: sounds %d for %d, held %x for %x, step %d %d for %d, %s", how == 1 ? "trackpad" : "wheel", k,
+                     s->active, d0->active, s->hold, d0->hold, t + 1, s->lock[t], d0->lock[t], s->look == d0->look ? "looks the same" : "looks different");
+               if (how && k == 30) shot(poly || how > 1 ? NULL : dir, "31_scrolled");
+            }
+            CHECK(seen[how][TURNED - 1].hold >= 0 && seen[how][TURNED].hold == -1 && locksOn(6) == 1 && heard(3, VOL) > 64 && heard(5, VOL) < 120 && heard(8, VOL) == 20 && locksOn(9) == 0,
+                  "the sweep: step 4 %d, step 6 %d, step 9 %d", heard(3, VOL), heard(5, VOL), heard(8, VOL));
+            CHECK(val(VOL) == 64 && quiet(), "the host hears of it: %d %d", begins, ends);
+            rec();
+            stop();
+         }
+         /* taken, it shows its own value, without the modulation, and is redrawn though that is as it was */
+         rec();
+         clocks(2);
+         pump();
+         ndirty = 0;
+         scroll(vx, vy, 1, kCGScrollPhaseBegan, 0, YES);
+         CHECK(redrawn(vx, vy), "a scroll's start is not drawn");
+         scroll(vx, vy, -1, kCGScrollPhaseChanged, 0, YES);
+         scroll(vx, vy, 125, kCGScrollPhaseChanged, 0, YES);
+         scroll(vx, vy, -125, kCGScrollPhaseChanged, 0, YES);
+         [V setValue:@64 forKey:@"_scrollValue"];
+         pump();
+         ndirty = 0;
+         scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+         pump();
+         CHECK(redrawn(vx, vy), "its end is not drawn");
+         rec();
+         stop();
+         mod.amount = 0;
+         process(&mod.header, 0, false);
+         atomic_store(&ui->trig, 0);
+         /* not recording, a scroll is one gesture until a pause, its glide too, as ever */
+         clean();
+         scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+         scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+         CHECK([[V valueForKey:@"_scrollUntil"] doubleValue] > NSProcessInfo.processInfo.systemUptime + 0.06, "a kit scroll ends as it is let go");
+         scroll(vx, vy, 20, 0, 1, YES);
+         scroll(vx, vy, 0, 0, 3, YES);
+         flush();
+         CHECK(begins == 1 && !ends, "a kit scroll's glide: %d %d", begins, ends);
+         scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+         pump();
+         flush();
+         CHECK(begins == ends && atomic_load(&ui->rec_hold) == -1, "the fingers rest in a kit scroll: %d %d", begins, ends);
+         setp(VOL, 64);
+      }
+
+      /* how a scroll ends, which lets its knob go */
+      for (int t = 0; t < UI_STEPS; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], -1);
+      clean();
+      rec();
+      clocks(13);   /* clock 0 of step 3 */
+      int (^hold)(void) = ^int { return atomic_load(&ui->rec_hold); };
+      void (^block)(void) = ^{ process(NULL, (now + 0.6) / 24.0, true); };   /* what was recorded sounds */
+      void (^wait)(double) = ^(double t) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:t]]; pump(); };
+      scroll(vx, vy, 100, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 100, kCGScrollPhaseChanged, 0, YES);
+      CHECK(hold() == (VOL << 8 | 89) && heard(2, VOL) == 89, "scrolled: %x, %d", hold(), heard(2, VOL));
+      wait(0.4);
+      CHECK(hold() == (VOL << 8 | 89), "the fingers rest: %x", hold());
+      scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+      wait(0.1);
+      CHECK(hold() == -1, "lifted: %x", hold());
+      scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 0, kCGScrollPhaseCancelled, 0, YES);
+      wait(0.1);
+      CHECK(hold() == -1, "cancelled: %x", hold());
+      /* it glides on: the same scroll, let go as that ends */
+      block();
+      scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+      const double lifted = [[V valueForKey:@"_scrollUntil"] doubleValue], glides = NSProcessInfo.processInfo.systemUptime;
+      scroll(vx, vy, 20, 0, 1, YES);
+      CHECK(hold() >> 8 == VOL && lifted < glides + 0.06 && [[V valueForKey:@"_scrollUntil"] doubleValue] >= glides + 0.24, "gliding: %x", hold());
+      scroll(vx, vy, 20, 0, 2, YES);
+      CHECK(hold() >> 8 == VOL && heard(2, VOL) > 89, "glides on: %x", hold());
+      scroll(vx, vy, 0, 0, 3, YES);
+      CHECK(hold() == -1, "the glide ends: %x", hold());
+      /* a wheel says no more than that it stopped */
+      scroll(vx, vy, 10, 0, 0, NO);
+      CHECK(hold() >> 8 == VOL, "a wheel: %x", hold());
+      wait(0.4);
+      CHECK(hold() == -1, "the wheel stopped: %x", hold());
+      /* the end never comes, but the pointer moves, or a wheel turns */
+      scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+      wait(0.4);
+      CHECK(hold() >> 8 == VOL, "the fingers rest at once: %x", hold());
+      [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(vx + 1, vy) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+      wait(0.4);
+      CHECK(hold() == -1, "the pointer moved on: %x", hold());
+      scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 10, 0, 0, NO);
+      wait(0.4);
+      CHECK(hold() == -1, "a wheel after it: %x", hold());
+      /* so small that the value is as it was, it holds the knob, as a press does */
+      block();
+      const int small = active(VOL);
+      scroll(vx, vy, 1, kCGScrollPhaseBegan, 0, YES);
+      CHECK(hold() == (VOL << 8 | small), "a small scroll: %x for %x", hold(), VOL << 8 | small);
+      /* a press takes a knob from a scroll, whose end does not let go of it; meanwhile nothing scrolls */
+      mouse(DOWN, bx, by, 0, 1);
+      wait(0.4);
+      CHECK(hold() >> 8 == BASE, "pressed: %x", hold());
+      const int was = heard(2, VOL);
+      scroll(vx, vy, 100, kCGScrollPhaseChanged, 0, YES);
+      scroll(bx, by, 100, kCGScrollPhaseChanged, 0, YES);
+      CHECK(hold() >> 8 == BASE && heard(2, VOL) == was && heard(2, BASE) == -1, "scrolled while one is pressed: %x, %d", hold(), heard(2, VOL));
+      mouse(UP, bx, by, 0, 1);
+      CHECK(hold() == -1, "and let go: %x", hold());
+      scroll(vx, vy, -100, kCGScrollPhaseChanged, 0, YES);
+      CHECK(hold() >> 8 == VOL && heard(2, VOL) < was, "it scrolls again: %x, %d", hold(), heard(2, VOL));
+      mouse(DOWN, vx, vy, 0, 2);
+      mouse(UP, vx, vy, 0, 2);
+      CHECK(hold() == -1 && heard(2, VOL) == 64, "reset under a scroll: %x, %d", hold(), heard(2, VOL));
+      /* a scroll right after another goes on from it, though no block has played since */
+      block();
+      scroll(vx, vy, 100, kCGScrollPhaseBegan, 0, YES);   /* 64 + 12.7 */
+      scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+      scroll(vx, vy, 24, kCGScrollPhaseBegan, 0, YES);    /* 77 + 3 */
+      CHECK(heard(2, VOL) == 80, "a second scroll at once: %d", heard(2, VOL));
+      /* a held step ends it */
+      right(padx(9), PADY);
+      CHECK(hold() == -1, "a step is held: %x", hold());
+      right(padx(9), PADY);
+      CHECK(quiet() && val(VOL) == 64, "the host hears of scrolls: %d %d", begins, ends);
+      /* a scroll starts from what sounds, and from there counts what it locked last anew */
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      mouse(UP, bx, by - 20, 0, 1);
+      CHECK(heard(2, BASE) == 33, "a drag to 33: %d", heard(2, BASE));
+      process(NULL, (now + 0.6) / 24.0, true);
+      atomic_store(&ui->lock[2][BASE], -1);
+      atomic_store(&ui->active[BASE], 30);
+      scroll(bx, by, 24, kCGScrollPhaseBegan, 0, YES);
+      CHECK(heard(2, BASE) == 33, "a scroll from 30: %d", heard(2, BASE));
+      atomic_store(&ui->lock[2][BASE], -1);
+      scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
+      /* a move too small to change the value locks nothing */
+      mouse(DOWN, vx, vy, 0, 1);
+      const int before = heard(2, VOL);
+      atomic_store(&ui->lock[2][VOL], -1);
+      mouse(DRAG, vx, vy - 0.4, 0, 1);
+      mouse(UP, vx, vy - 0.4, 0, 1);
+      CHECK(before > 0 && heard(2, VOL) == -1, "a small move: %d", heard(2, VOL));
+      /* a double-click elsewhere on the knob: its default */
+      mouse(DOWN, vx, vy, 0, 1); mouse(UP, vx, vy, 0, 1);
+      mouse(DOWN, vx, vy, 0, 2); mouse(UP, vx, vy, 0, 2);
+      pump();
+      CHECK(heard(2, VOL) == 64 && val(VOL) == 64 && quiet(), "reset: %d", heard(2, VOL));
+      /* typed: the field holds what sounds; a cycle locks MULT as well, where it changes */
+      NSTextField *(^field)(void) = ^NSTextField *(void) {
+         for (NSView *v in V.subviews) if ([v isKindOfClass:NSTextField.class]) return (NSTextField *)v;
+         return nil;
+      };
+      void (^type)(CGFloat, CGFloat, const char *, const char *) = ^(CGFloat x, CGFloat y, const char *held, const char *t) {
+         clocks(1);   /* so what was recorded sounds */
+         dbl(x, y);
+         CHECK(field() && !strcmp(field().stringValue.UTF8String, held), "the field holds '%s', not '%s'", field() ? field().stringValue.UTF8String : "(none)", held);
+         NSTextView *ed = (NSTextView *)field().currentEditor;
+         [ed selectAll:nil];
+         [ed insertText:[NSString stringWithUTF8String:t] replacementRange:ed.selectedRange];
+         [ed doCommandBySelector:@selector(insertNewline:)];
+         pump();
+         CHECK(!field(), "typed %s", t);
+      };
+      while (now < 17) clocks(1);
+      type(vx, 158 + 87, "64.0", "100");   /* step 4, clock 1 */
+      CHECK(heard(3, VOL) == 100 && val(VOL) == 64 && quiet(), "typed: %d, VOL %g", heard(3, VOL), val(VOL));
+      type(vx, 158 + 87, "100.0", "7.6");
+      CHECK(heard(3, VOL) == 8, "a fraction typed: %d", heard(3, VOL));
+      const CGFloat sx = kx(4, 5), sy = 158 + 87;
+      while (now < 23) clocks(1);
+      type(sx, sy, "64", "1/4");   /* 64 at 8X */
+      CHECK(heard(4, SPD) == 64 && heard(4, MULT) == 3 && val(SPD) == 64 && val(MULT) == 0 && quiet(), "a cycle typed: %d %d, %g %g, %d steps", heard(4, SPD), heard(4, MULT), val(SPD), val(MULT), undoSteps);
+      type(sx, sy, "64", "32");
+      CHECK(heard(4, SPD) == 32 && heard(4, MULT) == 3, "a plain SPD: %d %d", heard(4, SPD), heard(4, MULT));
+      atomic_store(&ui->lock[4][MULT], -1);
+      type(sx, sy, "32", "1/4");   /* MULT still sounds at 8X, so it needs no lock */
+      CHECK(heard(4, SPD) == 64 && heard(4, MULT) == -1, "MULT as it sounds: %d %d", heard(4, SPD), heard(4, MULT));
+      /* what is not lockable stays the host's */
+      clean();
+      mouse(DOWN, 1250, 36, 0, 1); mouse(DRAG, 1230, 36, 0, 1); mouse(UP, 1230, 36, 0, 1);
+      flush();
+      CHECK(begins == 1 && ends == 1 && values >= 1 && val(P_LEVEL) < 100, "TRK LV while recording: %d gestures", begins);
+      setp(P_LEVEL, 100);
+
+      /* with a step held a knob locks that step, as ever */
+      clean();
+      right(padx(9), PADY);
+      const int was4 = locksOn(4), was5 = locksOn(5);
+      drag(bx, by, -20);
+      CHECK(heard(9, BASE) == 33 && locksOn(4) == was4 && locksOn(5) == was5 && undoSteps == 1 && !strcmp(undoName, "Lock FILT BASE"), "a held step: %d, %d steps, %s", heard(9, BASE), undoSteps, undoName);
+      right(padx(9), PADY);
+      /* that step's snapshot had what was recorded, so a pass that ends now is no step of its own */
+      rec();
+      CHECK(undoSteps == 1 && !armed(), "nothing recorded since: %d", undoSteps);
+      rec();
+      drag(vx, vy, -20);
+      click(padx(12), PADY);   /* a trig in the middle of a pass */
+      CHECK(undoSteps == 2 && !strcmp(undoName, "Trig"), "a trig: %d %s", undoSteps, undoName);
+      drag(vx, vy, -20);
+      rec();
+      CHECK(undoSteps == 3 && !strcmp(undoName, "Record"), "and the rest of the pass: %d %s", undoSteps, undoName);
+      click(padx(12), PADY);
+      stop();
+
+      /* ERASE: each step that comes loses its trig and every lock */
+      for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], i % 5 ? -1 : (int8_t)(i % 5 + t % 5));
+      atomic_store(&ui->trig, 0xffffull);
+      clean();
+      rec();
+      clocks(2);
+      mouse(DOWN, ex, ry, 0, 1);
+      pump();
+      CHECK(atomic_load(&ui->erase) && locksOn(0) > 0 && trigs() == 0xffff, "ERASE pressed");
+      shot(poly ? NULL : dir, "30_erase");
+      clocks(3);
+      CHECK(trigs() == 0xffff && locksOn(1) > 0, "before step 2 comes");
+      clocks(1);
+      CHECK(trigs() == 0xfffd && locksOn(1) == 0 && locksOn(0) > 0 && locksOn(2) > 0 && quiet(), "step 2 erased: %llx", trigs());
+      clocks(6);
+      CHECK(trigs() == 0xfff9 && locksOn(2) == 0, "step 3 erased");
+      mouse(UP, ex, ry, 0, 1);
+      clocks(6);
+      CHECK(!atomic_load(&ui->erase) && trigs() == 0xfff9 && locksOn(3) > 0, "ERASE let go: %llx", trigs());
+      rec();
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Record") && made.d[PAT] == 0xf9 && (int8_t)made.d[LOCKS + 2 * UI_LOCKS] == -1, "an erasing pass: %d", undoSteps);
+      /* a step that had only locks counts */
+      stop();
+      clean();
+      atomic_store(&ui->trig, 0);
+      atomic_store(&ui->lock[1][3], 5);
+      rec();
+      clocks(5);
+      mouse(DOWN, ex, ry, 0, 1);
+      clocks(1);
+      mouse(UP, ex, ry, 0, 1);
+      rec();
+      CHECK(undoSteps == 1 && locksOn(1) == 0 && !trigs(), "a trigless step erased: %d, %d locks", undoSteps, locksOn(1));
+      /* and one held over it, no turn, does as well */
+      rec();
+      clocks(1);
+      mouse(DOWN, bx, by, 0, 1);
+      clocks(6);
+      mouse(UP, bx, by, 0, 1);
+      rec();
+      CHECK(undoSteps == 2 && locksOn(2) == 1, "a knob held, not turned: %d, %d locks", undoSteps, locksOn(2));
+      /* an erased step had nothing: no undo step */
+      stop();
+      clean();
+      for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], -1);
+      atomic_store(&ui->trig, 0);
+      rec();
+      clocks(2);
+      mouse(DOWN, ex, ry, 0, 1);
+      clocks(12);
+      mouse(UP, ex, ry, 0, 1);
+      rec();
+      CHECK(undoSteps == 0, "nothing to erase");
+      stop();
+
+      /* the first step at the start counts too, and the playhead's jumps */
+      clean();
+      rec();
+      clocks(3);
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      CHECK(heard(0, BASE) == 33, "before the jump: %d", heard(0, BASE));
+      now = 6 * 8 - 1;
+      clocks(1);
+      CHECK(heard(8, BASE) == 33 && locksOn(7) == 0 && locksOn(1) == 0, "a jump onto step 9: %d", heard(8, BASE));
+      now = 6 * 12 + 1;
+      clocks(1);
+      CHECK(locksOn(12) == 0 && atomic_load(&ui->rec_step) == 12, "a jump into step 13");
+      now = 6 * 13 + 3;
+      clocks(1);
+      CHECK(locksOn(13) == 0 && atomic_load(&ui->rec_step) == 14, "a jump into the second half of step 14: %d", atomic_load(&ui->rec_step));
+      mouse(UP, bx, by - 20, 0, 1);
+
+      /* a note ends locks (NOTE ENDS), but not what is being held */
+      now = 6 * 4 + 3;
+      for (int t = 0; t < 16; ++t) atomic_store(&ui->lock[t][BASE], -1);
+      clocks(1);
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 40, 0, 1);
+      clocks(1);
+      const int held = active(BASE);
+      CHECK(held > 33 && heard(5, BASE) == held && locksOn(4) == 0, "held before step 6: %d", held);
+      clap_event_note_t on = {{sizeof on, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, 1, 0, 0, 60, 1};
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == held, "a note ended the knob being held: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      mouse(UP, bx, by - 40, 0, 1);
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == -1, "let go, a note ends it: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      /* and a trig, the same */
+      atomic_store(&ui->trig, 0xffffull);
+      clocks(2);
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 40, 0, 1);
+      clocks(14);
+      CHECK(active(BASE) > 33, "held over trigs: %d", active(BASE));
+      mouse(UP, bx, by - 40, 0, 1);
+      atomic_store(&ui->trig, 0);
+
+      /* what is turned in the second half of a step locks the next one; a note in this one ends it, and a stop before it sounds drops it */
+      now = 6 * 10 + 2;
+      for (int t = 0; t < 16; ++t) atomic_store(&ui->lock[t][BASE], -1);
+      clocks(2);
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, (now + 0.6) / 24.0, true);   /* no lock is sounding from before */
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == -1, "a lock from before: %d", active(BASE));
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      mouse(UP, bx, by - 20, 0, 1);
+      block();
+      CHECK(active(BASE) == 33 && heard(11, BASE) == 33, "turned and let go: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == -1, "a note ends what was turned: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      atomic_store(&ui->lock[11][BASE], -1);
+      scroll(bx, by, 100, kCGScrollPhaseBegan, 0, YES);
+      CHECK(heard(11, BASE) > 20 && heard(10, BASE) == -1, "scrolled in the second half: %d", heard(11, BASE));
+      process(NULL, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == heard(11, BASE), "it sounds now: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == heard(11, BASE), "a note ended a scroll: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      scroll(bx, by, 0, kCGScrollPhaseEnded, 0, YES);
+      wait(0.1);
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      CHECK(active(BASE) == -1, "and a note ends it: %d", active(BASE));
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, (now + 0.6) / 24.0, true);
+      scroll(bx, by, 100, kCGScrollPhaseChanged, 0, YES);
+      stop();
+      CHECK(active(BASE) == -1, "turned just before the stop: %d", active(BASE));
+      P->on_main_thread(P);
+      /* a turn moves the sound as a knob does, a quarter of the way every 8 frames; a step's lock jumps */
+      setp(P_AMP + 3, 127);   /* REL */
+      setp(P_AMP + 2, 127);
+      setp(VOL, 127);
+      rec();
+      on.header.type = CLAP_EVENT_NOTE_ON;
+      process(&on.header, 0.01, true);
+      now = 0;
+      for (int n = 0; n < 60; ++n) process(NULL, 0.01, true);
+      float (^peak)(void) = ^float { float most = 0; for (int i = 0; i < 256; ++i) most = fmaxf(most, fabsf(outL[i])); return most; };
+      const float loud = peak();
+      for (int n = 0; n < 4; ++n) scroll(vx, vy, -1000, n ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 0, YES);
+      CHECK(heard(0, VOL) == 0 && loud > 0.01, "VOL turned down: %d, at %g", heard(0, VOL), loud);
+      process(NULL, 0.01, true);
+      process(NULL, 0.01, true);
+      const float soon = peak();
+      for (int n = 0; n < 120; ++n) process(NULL, 0.01, true);
+      CHECK(soon > 0.1 * loud && peak() < 0.02 * loud, "a turn slews: %g, %g, then %g", loud, soon, peak());
+      on.header.type = CLAP_EVENT_NOTE_OFF;
+      process(&on.header, 0.01, true);
+      stop();
+      P->on_main_thread(P);
+      setp(VOL, 64);
+      for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], -1);
+      rec();
+      clocks(2);
+
+      /* the host's stop ends recording: REC is off, the pass is told on the main thread, the knob is let go */
+      mouse(DOWN, vx, vy, 0, 1);
+      mouse(DRAG, vx, vy - 20, 0, 1);
+      clean();
+      callbacks = 0;
+      stop();
+      CHECK(!armed() && callbacks == 1 && !undoSteps, "stopped: REC %d, %d callbacks, %d steps", armed(), callbacks, undoSteps);
+      P->on_main_thread(P);
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Record") && !undoOpen, "the pass: %d %s", undoSteps, undoName);
+      P->on_main_thread(P);
+      CHECK(undoSteps == 1, "once: %d", undoSteps);
+      for (int t = 0; t < 16; ++t) atomic_store(&ui->lock[t][VOL], -1);
+      for (int n = 0; n < 20; ++n) process(NULL, (n + 0.3) / 24.0, true);   /* the mouse is still down when it plays on, before the editor's next refresh */
+      CHECK(active(VOL) == -1, "the knob sounds on after the stop: %d", active(VOL));
+      stop();
+      CHECK(locksOn(1) == 0 && locksOn(2) == 0 && locksOn(3) == 0, "recorded after the stop");
+      const Buf ended = save();
+      mouse(DRAG, vx, vy - 60, 0, 1);
+      Buf same = save();
+      CHECK(!memcmp(&ended, &same, sizeof same), "the drag goes on after the stop");
+      mouse(UP, vx, vy - 60, 0, 1);
+      flush();
+      CHECK(!begins && !ends && !values && atomic_load(&ui->rec_hold) == -1, "the rest of it is the host's: %d %d", begins, values);
+      stop();
+      P->on_main_thread(P);
+      CHECK(callbacks == 1 && undoSteps == 1, "stopped again");
+      drag(vx, vy, -20);
+      flush();
+      CHECK(begins == 1 && ends == 1, "the next one is the host's again");
+      setp(VOL, 64);
+
+      /* ERASE down when the host stops erases nothing once it plays on */
+      rec();
+      clocks(2);
+      mouse(DOWN, ex, ry, 0, 1);
+      stop();
+      atomic_store(&ui->trig, 0xffffull);
+      for (int n = 0; n < 20; ++n) process(NULL, (n + 0.3) / 24.0, true);
+      CHECK(trigs() == 0xffff, "erased after the stop: %llx", trigs());
+      mouse(UP, ex, ry, 0, 1);
+      atomic_store(&ui->trig, 0);
+      stop();
+      P->on_main_thread(P);
+
+      /* a drag begun before the host plays stays the kit's, and so does a scroll */
+      clean();
+      rec();
+      mouse(DOWN, vx, vy, 0, 1);
+      mouse(DRAG, vx, vy - 10, 0, 1);
+      for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->lock[t][i], -1);
+      clocks(2);
+      mouse(DRAG, vx, vy - 20, 0, 1);
+      clocks(8);
+      mouse(UP, vx, vy - 20, 0, 1);
+      flush();
+      CHECK(begins == 1 && ends == 1 && val(VOL) > 70 && empty(), "begun before: %d gestures, VOL %g", begins, val(VOL));
+      stop();
+      CHECK(!armed(), "stopped with nothing recorded");
+      P->on_main_thread(P);
+      CHECK(!undoSteps, "and no step: %d", undoSteps);
+      rec();
+      clean();
+      scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 20, kCGScrollPhaseChanged, 0, YES);
+      clocks(2);
+      const double before0 = val(VOL);
+      scroll(vx, vy, 60, kCGScrollPhaseChanged, 0, YES);
+      flush();
+      const double kit = val(VOL);
+      CHECK(kit > before0 + 7 && empty() && hold() == -1 && begins == 1 && !ends, "a scroll under way when recording began: %g, %d %d", kit, begins, ends);
+      scroll(vx, vy, 60, kCGScrollPhaseBegan, 0, YES);
+      scroll(vx, vy, 60, kCGScrollPhaseChanged, 0, YES);
+      flush();
+      CHECK(heard(0, VOL) > 0 && val(VOL) == kit && begins == 1 && ends == 1, "the next one records: %d", heard(0, VOL));
+      stop();
+      pump();
+      CHECK(hold() == -1, "held after the stop: %x", hold());
+      const int after = heard(0, VOL);
+      scroll(vx, vy, 60, kCGScrollPhaseChanged, 0, YES);
+      flush();
+      CHECK(val(VOL) == kit && heard(0, VOL) == after && heard(1, VOL) == -1, "a scroll under way when it ended: %g", val(VOL));
+      P->on_main_thread(P);
+
+      /* a state loaded under it ends it, with no step: what was recorded is not in that state */
+      const Buf old = save();
+      rec();
+      clocks(2);
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      clean();
+      Buf in = old;
+      in.pos = 0;
+      clap_istream_t is = {&in, r};
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is), "load while recording");
+      pump();
+      clocks(14);
+      mouse(UP, bx, by - 20, 0, 1);
+      same = save();
+      CHECK(!armed() && !undoSteps && !memcmp(old.d + PAT, same.d + PAT, STATE - PAT), "loaded while recording: REC %d, %d steps", armed(), undoSteps);
+      rec();
+      rec();
+      CHECK(!undoSteps, "and nothing is left of it");
+      stop();
+      P->on_main_thread(P);
+
+      /* hiding the editor ends it, and what was held */
+      rec();
+      clocks(2);
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      clean();
+      g->hide(P);
+      CHECK(!armed() && undoSteps == 1 && !strcmp(undoName, "Record") && atomic_load(&ui->rec_hold) == -1, "hidden: REC %d, %d steps", armed(), undoSteps);
+      g->show(P);
+      rec();
+      clocks(2);
+      scroll(bx, by, 100, kCGScrollPhaseBegan, 0, YES);
+      CHECK(hold() >> 8 == BASE, "scrolled: %x", hold());
+      g->hide(P);
+      CHECK(!armed() && hold() == -1, "hidden while scrolling: %x", hold());
+      g->show(P);
+      rec();
+      mouse(DOWN, ex, ry, 0, 1);
+      CHECK(atomic_load(&ui->erase), "ERASE");
+      g->hide(P);
+      CHECK(!atomic_load(&ui->erase) && !armed(), "hidden with ERASE down");
+      g->show(P);
+      pump();
+
+      /* how REC and ERASE look: off, armed, flashing every two steps while it records, ERASE pressed */
+      int c[3];
+      stop();
+      pump();
+      pixel(rx - 15, ry, c);
+      CHECK(c[0] < 60, "REC off: %d", c[0]);
+      pixel(1136.5, ry, c);
+      CHECK(c[0] - c[1] < 40, "REC off's edge: %d %d", c[0], c[1]);
+      pump(); ndirty = 0;
+      rec();
+      CHECK(redrawn(rx, ry) && redrawn(ex, ry), "armed redraws");
+      pixel(1136.5, ry, c);
+      CHECK(c[0] - c[1] > 80, "armed's edge: %d %d", c[0], c[1]);
+      pixel(rx - 15, ry, c);
+      CHECK(c[0] < 60, "armed is not filled: %d", c[0]);
+      for (int step = 0; step < 8; ++step) {
+         ndirty = 0;
+         clocks(step ? 6 : 1);
+         CHECK(redrawn(rx, ry) == !(step & 1), "step %d: REC redrawn %d", step, redrawn(rx, ry));
+         pixel(rx - 15, ry, c);   /* it redraws everything */
+         CHECK((c[0] > 150) == !(step & 2), "step %d: REC %d", step, c[0]);
+      }
+      pixel(ex - 17, ry, c);
+      CHECK(c[0] < 60, "ERASE not pressed: %d", c[0]);
+      pump(); ndirty = 0;
+      mouse(DOWN, ex, ry, 0, 1);
+      pump();
+      CHECK(redrawn(ex, ry), "ERASE redraws");
+      pixel(ex - 17, ry, c);
+      CHECK(c[0] > 150, "ERASE pressed: %d", c[0]);
+      mouse(UP, ex, ry, 0, 1);
+      stop();
+      P->on_main_thread(P);
+      P->stop_processing(P);
+      P->deactivate(P);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+   }
+   /* a host without undo is told the state changed, once, when the pass ends */
+   {
+      P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.phaser");
+      CHECK(P && P->init(P), "create to record");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "rec gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P) && P->activate(P, 44100, 1, 512) && P->start_processing(P), "rec parent/show");
+      V = W.contentView.subviews.firstObject;
+      click(1153, 333);
+      process(NULL, 0.01, true);
+      dirties = undoSteps = 0;
+      drag(kx(2, 0), ky(0), -20);
+      drag(kx(0, 0), ky(0), -20);
+      CHECK(!dirties && heard(0, P_FILT) >= 0 && heard(0, P_SYN) >= 0, "an effect's knobs: %d %d", heard(0, P_FILT), heard(0, P_SYN));
+      click(1153, 333);
+      CHECK(dirties == 1 && !undoSteps, "a host without undo: %d", dirties);
+      P->stop_processing(P);
+      P->deactivate(P);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
    }
 
    /* Esc, through the application as AppKit sends it */

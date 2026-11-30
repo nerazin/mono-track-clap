@@ -34,6 +34,12 @@ typedef struct {
    _Atomic int8_t lfo_holds;                  /* how many voices below */
    _Atomic int32_t lfo_hold_pos[3][UI_VOICES]; /* place in the cycle, -1 before the voice's first trig */
    _Atomic int32_t lfo_hold_val[3][UI_VOICES]; /* the value held, full scale 0x800000 */
+   /* live recording */
+   _Atomic bool rec;                          /* REC is on: it records while the host plays, until it stops */
+   _Atomic bool erase;                        /* ERASE is held */
+   _Atomic int8_t rec_step;                   /* the step a turn is recorded on, the nearest */
+   _Atomic int rec_hold;                      /* the knob held down, id << 8 | value, or -1 */
+   _Atomic int8_t live[UI_LOCKS];             /* a value just recorded, to sound at once, or -1 */
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
    int clip_full, clip_trig;
    int8_t clip_lock[UI_LOCKS];
@@ -56,6 +62,9 @@ void mt_ui_tried(const clap_plugin_t *p);                       /* what was trie
 void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what);   /* one undo step, named, unless a change is open */
 void mt_ui_change_begin(const clap_plugin_t *p);   /* the edits until mt_ui_change_end are one undo step */
 void mt_ui_change_end(const clap_plugin_t *p);
+void mt_ui_rec(const clap_plugin_t *p, bool on);   /* off ends the pass: one undo step */
+void mt_ui_rec_turn(const clap_plugin_t *p, int id, double value);   /* sounds, and locks the nearest step */
+void mt_ui_rec_hold(const clap_plugin_t *p, int id, double value);   /* locks every step the playhead comes to, until id -1 */
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
 bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
 bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */

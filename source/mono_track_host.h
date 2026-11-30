@@ -264,6 +264,7 @@ typedef struct {
    int speed;   /* the speed in use, 0x2bc2a8 */
    int end;     /* the length in use, 0x2bda3e */
    int wait;    /* clocks until the step routines run (0x2bc26c, in clocks) */
+   int rec;     /* the step live recording writes to, 0x2bc288 */
 } MtSeq;
 
 /* The playhead just before clock c, as if length and speed had been the same since clock 0. */
@@ -276,10 +277,14 @@ static void mt_seq_at(MtSeq *q, int64_t c, int length, int speed) {
    q->speed = speed;
    q->end = length;
    q->wait = q->clock ? n - q->clock : 0;
+   q->rec = q->clock > (speed ? 2 : 3) ? (q->step + 1) % length : q->step;
 }
-/* One clock; length and speed are the pattern's now. Returns the step whose routines run, or -1. */
+/* One clock; length and speed are the pattern's now. Returns the step whose routines run, or -1. Live recording turns to
+ * the next step in the middle of this one: at 1X after 3 of its 6 clocks, else after 2, of 3, 8 or 4. The clock on which
+ * the step counter moves on leaves q->clock at 0. */
 static int mt_seq_clock(MtSeq *q, int length, int speed) {
    const int run = q->wait < 1 ? q->step : -1;
+   if (q->clock == (q->speed ? 2 : 3)) q->rec = q->step == q->end - 1 ? 0 : q->step + 1;
    if (++q->clock >= mt_clocks[q->speed]) {
       q->clock = 0;
       q->speed = speed;

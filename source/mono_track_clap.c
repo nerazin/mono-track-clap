@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.10.2", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.11.1", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -223,6 +223,8 @@ typedef struct {
    bool ui_open[NPARAM];              /* gestures the host has been told about */
    bool undo_long;                    /* the host's undo has a change open (main thread) */
    char undo_name[64];                /* the open change's last edit */
+   _Atomic bool rec_edited;           /* something was recorded that the host's undo has not been told of */
+   _Atomic bool rec_ended;            /* the host stopped, which ended the recording */
    MtUi ui;
    void *gui;
    uint32_t gui_w, gui_h;             /* 0 until the editor is sized: it then opens at the default size */
@@ -595,11 +597,41 @@ static void note_off(Plugin *s, int key) {
 static int seq_length(const Plugin *s) { return atomic_load_explicit(&s->ui.length, memory_order_relaxed); }
 static int seq_speed(const Plugin *s) { return atomic_load_explicit(&s->ui.speed, memory_order_relaxed); }
 
+/* ---- live recording ------------------------------------------------------------
+ * The unit's LIVE RECORDING, for locks: a trig here plays no note to record. A turn is locked on the nearest step
+ * (0x23136e at 0x2bc288, MtSeq.rec), a knob held down on every step the playhead comes to, and ERASE (the unit's NO)
+ * takes that step's trig and locks away first (0x2011be, 0x2310c0). The unit moves the kit's value too. Here that is
+ * the host's parameter and stays; the value sounds as a lock does, until locks end. */
+static int rec_hold(const Plugin *s) { return atomic_load_explicit(&s->ui.rec, memory_order_relaxed) ? atomic_load_explicit(&s->ui.rec_hold, memory_order_relaxed) : -1; }
+static void rec_arrive(Plugin *s) {
+   if (!atomic_load_explicit(&s->ui.rec, memory_order_relaxed)) return;
+   const int step = s->seq.rec, hold = rec_hold(s);
+   bool edited = hold >= 0;
+   if (atomic_load_explicit(&s->ui.erase, memory_order_relaxed)) {
+      edited |= atomic_fetch_and_explicit(&s->ui.trig, ~(1ull << step), memory_order_relaxed) >> step & 1;
+      for (int i = 0; i < MT_LOCKS; ++i) edited |= atomic_exchange_explicit(&s->ui.lock[step][i], -1, memory_order_relaxed) >= 0;
+   }
+   if (hold >= 0) atomic_store_explicit(&s->ui.lock[step][hold >> 8], (int8_t)(hold & 0xff), memory_order_relaxed);
+   if (edited) atomic_store_explicit(&s->rec_edited, true, memory_order_relaxed);
+}
+/* What was turned since the last block: it moves there as a knob does, not at once as a step's lock. */
+static void rec_live(Plugin *s) {
+   for (int i = 0; i < MT_LOCKS; ++i) {
+      if (atomic_load_explicit(&s->ui.live[i], memory_order_relaxed) < 0) continue;
+      const int v = atomic_exchange_explicit(&s->ui.live[i], -1, memory_order_relaxed);
+      if (s->seq_clock == SEQ_STOPPED || v < 0) continue;
+      s->lock_on[i >> 3] |= (uint8_t)(1 << (i & 7));
+      atomic_store_explicit(&s->ui.active[i], (int8_t)v, memory_order_relaxed);
+   }
+}
+
 /* Queues what mt_step_locks found. only_returns: leave the step's own locks alone. */
 static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
    int8_t lock[MT_LOCKS];
    int ids[MT_LOCKS], values[MT_LOCKS];
    for (int i = 0; i < MT_LOCKS; ++i) lock[i] = atomic_load_explicit(&s->ui.lock[step][i], memory_order_relaxed);
+   const int hold = rec_hold(s);
+   if (hold >= 0) lock[hold >> 8] = (int8_t)(hold & 0xff);   /* a knob held while recording sounds on, whatever ends locks */
    const int n = mt_step_locks(s->lock_on, lock, trig, ids, values);
    for (int i = 0; i < n; ++i) {
       if (only_returns && values[i] >= 0) continue;
@@ -632,10 +664,14 @@ static void seq_advance(Plugin *s, double pos, double frame) {
    if (!running || c != s->seq_clock + 1) {
       mt_seq_at(&s->seq, c, seq_length(s), seq_speed(s));
       s->seq_step = s->seq.step;
+      s->seq_clock = c;
+      if (!s->seq.clock) rec_arrive(s);
    }
    s->seq_clock = c;
    const int step = mt_seq_clock(&s->seq, seq_length(s), seq_speed(s));
    if (step >= 0) seq_step(s, step);
+   if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
+   atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
 }
 /* A MIDI note on the running pattern: shown under its step, and by default it ends
  * every lock except the ones its own step holds. */
@@ -711,8 +747,14 @@ static void plug_deactivate(const clap_plugin_t *p) {
 static bool plug_start(const clap_plugin_t *p) { (void)p; return true; }
 static void plug_stop(const clap_plugin_t *p) { (void)p; }
 static void plug_reset(const clap_plugin_t *p) { reset(p->plugin_data); }
+#ifndef MT_CHECK
+static void rec_done(const clap_plugin_t *p);
+#endif
 static void plug_on_main(const clap_plugin_t *p) {
    Plugin *s = p->plugin_data;
+#ifndef MT_CHECK
+   if (atomic_exchange(&s->rec_ended, false)) rec_done(p);
+#endif
    if (!atomic_exchange(&s->text_dirty, false)) return;
    const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
    if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_TEXT);
@@ -818,7 +860,14 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
    const clap_event_transport_t *tr = pr->transport;
    const bool playing = tr && (tr->flags & CLAP_TRANSPORT_IS_PLAYING) && (tr->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE);
    const double beat = playing ? (double)tr->song_pos_beats / (double)CLAP_BEATTIME_FACTOR : 0.0, per_frame = s->tempo / (60.0 * s->rate);
-   if (!playing && s->seq_clock != SEQ_STOPPED) seq_stop(s);
+   if (!playing && s->seq_clock != SEQ_STOPPED) {
+      if (atomic_exchange_explicit(&s->ui.rec, false, memory_order_relaxed)) {   /* STOP ends live recording */
+         atomic_store(&s->rec_ended, true);
+         if (s->host->request_callback) s->host->request_callback(s->host);
+      }
+      seq_stop(s);
+   }
+   rec_live(s);
    const clap_input_events_t *ev = pr->in_events;
    const uint32_t count = ev && ev->size && ev->get ? ev->size(ev) : 0;
    uint32_t next = 0;
@@ -1286,6 +1335,8 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       for (int i = 0; i < MT_LOCKS; ++i)
          atomic_store_explicit(&s->ui.lock[t][i], pat && t < steps ? (int8_t)pat[head + t * MT_LOCKS + i] : -1, memory_order_relaxed);
    atomic_store_explicit(&s->pattern_loaded, true, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.rec, false, memory_order_relaxed);   /* what it recorded is not in this pattern */
+   atomic_store_explicit(&s->rec_edited, false, memory_order_relaxed);
 #ifndef MT_CHECK
    if (s->gui) mt_gui_loaded(s->gui);
 #endif
@@ -1402,6 +1453,7 @@ static void mark_dirty(const Plugin *s) {
 void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what) {
    Plugin *s = p->plugin_data;
    const clap_host_undo_t *u = host_undo(s);
+   atomic_store_explicit(&s->rec_edited, false, memory_order_relaxed);   /* the host's snapshot has what was recorded so far */
    if (u && s->undo_long) snprintf(s->undo_name, sizeof s->undo_name, "%s", what);   /* named when it ends */
    else if (u) u->change_made(s->host, what, NULL, 0, false);
    else mark_dirty(s);
@@ -1437,6 +1489,30 @@ void mt_ui_change_end(const clap_plugin_t *p) {
    s->undo_long = false;
    if (s->undo_name[0]) u->change_made(s->host, s->undo_name, NULL, 0, false);
    else u->cancel_change(s->host);
+}
+/* A pass, from what is recorded first until recording ends, is one undo step. No change is open in the host meanwhile. */
+static void rec_done(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   if (atomic_load_explicit(&s->rec_edited, memory_order_relaxed)) mt_ui_pattern_changed(p, "Record");
+}
+void mt_ui_rec(const clap_plugin_t *p, bool on) {
+   Plugin *s = p->plugin_data;
+   atomic_store_explicit(&s->ui.rec, on, memory_order_relaxed);
+   if (on) return;
+   atomic_store_explicit(&s->ui.erase, false, memory_order_relaxed);
+   rec_done(p);
+}
+static int8_t rec_value(int id, double x) { return (int8_t)lrint(clamp(x, lo_of(id), hi_of(id))); }
+void mt_ui_rec_turn(const clap_plugin_t *p, int id, double x) {
+   Plugin *s = p->plugin_data;
+   const int8_t v = rec_value(id, x);
+   atomic_store_explicit(&s->ui.lock[atomic_load_explicit(&s->ui.rec_step, memory_order_relaxed)][id], v, memory_order_relaxed);
+   atomic_store_explicit(&s->rec_edited, true, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.live[id], v, memory_order_relaxed);
+}
+void mt_ui_rec_hold(const clap_plugin_t *p, int id, double x) {
+   Plugin *s = p->plugin_data;
+   atomic_store_explicit(&s->ui.rec_hold, id < 0 ? -1 : id << 8 | rec_value(id, x), memory_order_relaxed);
 }
 /* SCALE SETUP's length, moved one step at a time as the unit's arrow keys move it, so
  * each page it reaches is filled as the unit fills it (mt_grow_page). The playhead
@@ -1573,6 +1649,12 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    atomic_init(&s->ui.length, 16);
    atomic_init(&s->ui.speed, 0);
    atomic_init(&s->ui.step, -1);
+   atomic_init(&s->ui.rec, false);
+   atomic_init(&s->ui.erase, false);
+   atomic_init(&s->ui.rec_step, 0);
+   atomic_init(&s->ui.rec_hold, -1);
+   atomic_init(&s->rec_edited, false);
+   atomic_init(&s->rec_ended, false);
    s->ui.pin = -1;
    atomic_init(&s->ui.bpm, 120);
    atomic_init(&s->ui.bar, 1);
@@ -1591,6 +1673,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    for (int i = 0; i < NPARAM; ++i) { atomic_init(&s->ui_flag[i], 0); atomic_init(&s->ui.mod[i], 0.f); }
    for (int i = 0; i < MT_LOCKS; ++i) {
       atomic_init(&s->ui.active[i], -1);
+      atomic_init(&s->ui.live[i], -1);
       for (int t = 0; t < MT_STEPS; ++t) atomic_init(&s->ui.lock[t][i], -1);
    }
    s->plugin = (clap_plugin_t){
