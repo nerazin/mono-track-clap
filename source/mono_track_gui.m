@@ -25,6 +25,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "mono_track_ui.h"
@@ -34,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_13_2
+#define MTEditorView MonoTrackEditorView_0_14_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -55,6 +56,7 @@ static const double kScrollSpan = 1000;   /* points of scroll that sweep a whole
 static const double kPressFlash = 0.15;   /* seconds CPY or PST stays lit after a click */
 static const double kGrab = 16;           /* points from a window's edges: near two of them AppKit drags the corner (macOS 27) */
 static const double kResizePause = 0.5;   /* seconds after which a resize has settled */
+static const double kSettingsPause = 0.5; /* seconds between looks at the settings file */
 static const double kRedrawPause = 0.1;   /* seconds until a text left out is tried again */
 
 static NSColor *C(unsigned rgb, double a) {
@@ -85,25 +87,57 @@ static void logLine(NSString *what) {
    fclose(f);
 }
 
-/* The size new instances open at, every machine's: the one setting outside the projects. */
+/* The settings outside the projects, every machine's, a line each: the size new instances open at, and whether the
+ * precise values are hidden. */
 #define SETTINGS "Application Support/Mono Track.settings"
 static uint32_t defaultWidth = MT_GUI_W;   /* as last read or set in this process, for the editors to show */
-uint32_t mt_gui_default_width(void) {
-   int w = 0;
+static struct timespec settingsSeen;       /* the file's time then */
+static const char *const kSetting[2] = {"editor_width", "hide_precise"};
+enum { S_WIDTH, S_HIDE };
+static NSArray<NSString *> *settingsLines(void) {
+   char t[8192];
    FILE *f = libraryFile(SETTINGS, "r");
-   if (f) {
-      if (fscanf(f, "editor_width %5d", &w) != 1) w = 0;
-      fclose(f);
-   }
-   return defaultWidth = w > 0 ? (uint32_t)w : MT_GUI_W;
+   const size_t n = f ? fread(t, 1, sizeof t, f) : 0;
+   if (f) fclose(f);
+   return [[[NSString alloc] initWithBytes:t length:n encoding:NSISOLatin1StringEncoding] componentsSeparatedByString:@"\n"];   /* any byte reads, and is written back */
 }
-static BOOL saveDefaultWidth(uint32_t w) {
+static BOOL isSetting(NSString *line, int which) { return [line hasPrefix:[NSString stringWithFormat:@"%s ", kSetting[which]]]; }
+static void settingsTime(void) {
+   struct stat st;
+   const char *home = getenv("HOME");
+   char path[1024];
+   snprintf(path, sizeof path, "%s/Library/" SETTINGS, home ? home : "");
+   settingsSeen = stat(path, &st) ? (struct timespec){0, 0} : st.st_mtimespec;
+}
+void mt_gui_read_settings(void) {
+   int v[2] = {0, 0};
+   settingsTime();   /* first: a change in between is seen again */
+   @autoreleasepool {
+      for (NSString *line in settingsLines())
+         for (int k = 0; k < 2; ++k) if (isSetting(line, k)) v[k] = [line substringFromIndex:strlen(kSetting[k])].intValue;
+   }
+   defaultWidth = v[S_WIDTH] > 0 ? (uint32_t)v[S_WIDTH] : MT_GUI_W;
+   mt_ui_hide_precise(v[S_HIDE] > 0);
+}
+uint32_t mt_gui_default_width(void) { mt_gui_read_settings(); return defaultWidth; }
+/* Another process's instances share the file. */
+static void followSettings(void) {
+   const struct timespec was = settingsSeen;
+   settingsTime();
+   if (settingsSeen.tv_sec != was.tv_sec || settingsSeen.tv_nsec != was.tv_nsec) mt_gui_read_settings();
+}
+/* The width's line first, where versions before 0.14.0 look; lines it does not know stay. */
+static BOOL saveSetting(int which, unsigned v) {
+   NSMutableArray<NSString *> *lines = [NSMutableArray new];
+   NSString *mine = [NSString stringWithFormat:@"%s %u", kSetting[which], v];
+   for (NSString *line in settingsLines()) if (line.length && !isSetting(line, which)) [lines addObject:line];
+   if (which == S_WIDTH) [lines insertObject:mine atIndex:0];
+   else [lines addObject:mine];
    FILE *f = libraryFile(SETTINGS, "w");
    if (!f) return NO;
-   const BOOL wrote = fprintf(f, "editor_width %u\n", w) > 0;
-   if (fclose(f) || !wrote) return NO;
-   defaultWidth = w;
-   return YES;
+   BOOL wrote = YES;
+   for (NSString *line in lines) wrote = fprintf(f, "%s\n", [line cStringUsingEncoding:NSISOLatin1StringEncoding]) > 0 && wrote;
+   return !fclose(f) && wrote;
 }
 
 /* Each font is asked for once and kept: asked for at every drawing, macOS returned none about once in
@@ -162,9 +196,8 @@ static void dot(CGContextRef g, CGPoint o, double r, double f, double size, NSCo
 
 /* The pin's handle in an LFO tab's top-left corner, and where PTCH, which has no knob, can be
  * dropped: beside the tabs, there only during a drag. */
-/* An LFO's SPD, whose value has the LFO's cycle beside it. DTIM's has the echo's distance. */
+/* An LFO's SPD: the cycle beside it can be typed, and then it sets MULT too. */
 static BOOL isSpeed(int ident) { return ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 5; }
-static BOOL isTimed(int ident) { return isSpeed(ident) || ident == P_DTIM; }
 static NSRect pinRect(int l) { return NSMakeRect(977 + 76 * l, 16, 13, 14); }
 static NSRect pitchRect(void) { return NSMakeRect(912, 19, 56, 22); }
 
@@ -287,6 +320,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    BOOL _liveSeen, _liveMid, _liveShift;   /* the pointer was where it was grabbed; Option is down; Shift was */
    NSTimeInterval _resizedAt;   /* when the host last resized it, until the size has settled; else 0 */
    NSTimeInterval _redrawAt;    /* when to draw again, after a drawing that left a text out; else 0 */
+   NSTimeInterval _settingsAt;  /* when to look at the settings file again */
    int _pin;            /* the LFO whose pin is on its way to a knob, or -1 */
    BOOL _pinLoose;      /* by a right-click: no button is down, and a press on a knob drops it */
    BOOL _pinPressed;    /* such a press dropped it: the second press of a double-click is not one */
@@ -544,10 +578,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const NSRect r = NSInsetRect(c->r, 1, 0);
    fillRound(r, 5, on ? C(PANEL, 1) : C(BG, 1));
    strokeRound(r, 5, 1, on ? C(MUTED, 1) : C(LINE, 1));
-   drawText(c->label, NSMakeRect(r.origin.x + 4, r.origin.y + 2, 40, 16), 12, NSFontWeightSemibold,
+   drawText(c->label, NSMakeRect(r.origin.x + 4, r.origin.y + (mt_ui_precise_hidden() ? 6 : 2), 40, 16), 12, NSFontWeightSemibold,
             n ? C(LOCK, 1) : on ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
    char cycle[32];
-   [self cycle:c->id brief:YES text:cycle];
+   [self cycle:c->id text:cycle];
    drawText(cycle, NSMakeRect(r.origin.x + 1, r.origin.y + 16, 43, 11), 7.5, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentCenter);
    if (n) [self drawChip:n at:NSMakePoint(NSMaxX(r) - 22, r.origin.y + 6)];   /* a held step's locks take the graph's place */
    else [self drawLfo:c->id in:NSMakeRect(NSMaxX(r) - 31, r.origin.y + 6, 26, 16) on:on];
@@ -617,7 +651,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    NSColor *color = lit ? C(LOCK, 1) : hot ? C(VALUE, 1) : C(MUTED, holding && lockable ? 0.6 : 1);
    drawText(text, NSMakeRect(c->r.origin.x, c->r.origin.y + 80, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
-   if (ratio && isTimed(ident)) {   /* the longest, as "≈1/16T −13%", fills what a redraw of the knob covers */
+   if (ratio && mt_ui_precise(_p, ident)) {   /* the longest, as "≈1/16T −13%", fills what a redraw of the knob covers */
       ratio[strlen(ratio) - 1] = 0;
       drawText(ratio + 1, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + 93, c->r.size.width + 6, 13), 8.5, NSFontWeightRegular, color, NSTextAlignmentCenter);
    } else if (ratio) drawText(ratio, NSMakeRect(c->r.origin.x, c->r.origin.y + 93, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
@@ -650,20 +684,18 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (void)valueOf:(const Ctl *)c text:(char *)text {
    const int ident = [self paramOf:c];
    text[0] = 0;
-   if (isSpeed(ident)) {   /* the plug-in's text has the stored MULT; here it is the one written beside it */
-      char t[32];
-      [self cycle:(ident - P_LFO) / 8 brief:NO text:t];
-      snprintf(text, CLAP_NAME_SIZE, "%.0f (%s)", [self written:ident], t);
-   } else _params->value_to_text(_p, (clap_id)ident, [self written:ident], text, CLAP_NAME_SIZE);
+   const int by = mt_ui_beside(_p, ident);   /* the host's text has the stored one; here it is as it is written */
+   mt_ui_text(_p, ident, [self written:ident], by < 0 ? 0 : [self written:by], text, CLAP_NAME_SIZE);
 }
-/* The MULT beside an LFO's SPD: a step's lock, or at -1 or without one the kit's. */
-- (int)multOf:(int)ident step:(int)step {
-   const int lock = step < 0 ? -1 : [self lockAt:step id:ident - 1];
-   return lock >= 0 ? lock : (int)lrint([self base:ident - 1]);   /* a host may leave it between two */
+/* What a knob's text also comes from, SPD's MULT or DEP's DEL: a step's lock, or at -1 or without one the kit's. */
+- (double)beside:(int)ident step:(int)step {
+   const int by = mt_ui_beside(_p, ident), lock = step < 0 || by < 0 ? -1 : [self lockAt:step id:by];
+   return lock >= 0 ? lock : by < 0 ? 0 : [self base:by];
 }
+- (int)multOf:(int)ident step:(int)step { return (int)lrint([self beside:ident step:step]); }   /* a host may leave it between two */
 /* An LFO's cycle as its SPD and MULT are written. */
-- (void)cycle:(int)l brief:(BOOL)brief text:(char[32])t {
-   mt_ui_cycle(_p, (int)[self written:P_LFO + 8 * l + 5], (int)[self written:P_LFO + 8 * l + 4], brief, t, 32);
+- (void)cycle:(int)l text:(char[32])t {
+   mt_ui_cycle(_p, (int)[self written:P_LFO + 8 * l + 5], (int)[self written:P_LFO + 8 * l + 4], t, 32);
 }
 /* The value's text, hugged: lit under the mouse. */
 - (NSRect)valueBox:(const Ctl *)c {
@@ -678,11 +710,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const size_t n = ratio ? (size_t)(ratio - t) : strlen(t);
    size_t m = 0;
    for (const char *k = ratio ? ratio + 2 : ""; *k; ++k) m += (*k & 0xc0) != 0x80;   /* letters, not bytes: SPD's has signs of three */
-   const BOOL timed = isTimed([self paramOf:c]);
-   const CGFloat tw = cw * fmax(n, timed ? (m - 1) * 0.85 : m);   /* a time's line is smaller, without the bracket */
+   const BOOL small = ratio && mt_ui_precise(_p, [self paramOf:c]);
+   const CGFloat tw = cw * fmax(n, small ? (m - 1) * 0.85 : m);   /* a precise value's line is smaller, without the bracket */
    if (c->kind == C_SLIDER) return NSMakeRect(NSMaxX(c->r) - tw - 4, c->r.origin.y - 1, tw + 7, 16);
    const CGFloat w = fmin(tw + 8, c->r.size.width + 6);   /* no wider than a redraw of the knob */
-   return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, timed ? 26 : ratio ? 29 : 16);
+   return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, small ? 26 : ratio ? 29 : 16);
 }
 /* Where the mouse lights the value and a double-click types it: on a knob its whole
  * line, so a value that just got shorter is still under a second click. */
@@ -730,8 +762,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const int ident = [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
    _params->value_to_text(_p, (clap_id)ident, [self turns:ident] ? [self sounding:ident] : [self shown:ident], t, sizeof t);
-   char *time = isTimed(ident) ? strstr(t, " (") : NULL;
-   if (time) *time = 0;   /* a time typed replaces it, so it has none */
+   char *unit = mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
+   if (unit) *unit = 0;   /* a precise value typed replaces it, so it has none */
    [self endScroll];
    const unsigned h = [self held];
    _fieldCtl = i;
@@ -773,10 +805,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (!f) return;
    double v = 0;
    int spd = 0, mult = 0;
-   const BOOL cycle = how && isSpeed(_fieldId) &&
-      mt_ui_cycle_from(_p, f.stringValue.UTF8String, [self multOf:_fieldId step:_fieldSteps ? __builtin_ctzll(_fieldSteps) : -1], &spd, &mult);
+   const int step = _fieldSteps ? __builtin_ctzll(_fieldSteps) : -1;
+   const char *typed = f.stringValue.UTF8String;
+   const BOOL cycle = how && isSpeed(_fieldId) && mt_ui_cycle_from(_p, typed, [self multOf:_fieldId step:step], &spd, &mult);
    if (cycle) v = spd;
-   const BOOL ok = cycle || (how && _params->text_to_value(_p, (clap_id)_fieldId, f.stringValue.UTF8String, &v));
+   const BOOL ok = cycle || (how && mt_ui_value(_p, _fieldId, typed, [self beside:_fieldId step:step], &v));
    if (how == 1 && !ok) { NSBeep(); [f.currentEditor selectAll:nil]; return; }   /* selectText: would end the editing */
    _field = nil;   /* first: giving up the focus below ends the editing, which calls back here */
    if (ok && _fieldSteps) {
@@ -981,6 +1014,10 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    NSMenuItem *d = [menu addItemWithTitle:[NSString stringWithFormat:@"Set %d%% as Default Size", now] action:@selector(setDefaultSize:) keyEquivalent:@""];
    d.target = self;
    d.enabled = ![self sizeIsDefault];
+   [menu addItem:NSMenuItem.separatorItem];
+   NSMenuItem *h = [menu addItemWithTitle:@"Hide Precise Values" action:@selector(hidePrecise:) keyEquivalent:@""];
+   h.target = self;
+   h.state = mt_ui_precise_hidden() ? NSControlStateValueOn : NSControlStateValueOff;
    _menu = menu;
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(c->r), NSMaxY(c->r) + 2) inView:self];
    me->_menu = nil;
@@ -998,10 +1035,19 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 }
 - (void)setDefaultSize:(NSMenuItem *)m {
    (void)m;
-   if (!saveDefaultWidth((uint32_t)lround(self.frame.size.width))) {
-      logLine(@"could not save the default size in ~/Library/" SETTINGS);
+   [self save:S_WIDTH value:(unsigned)lround(self.frame.size.width)];
+}
+/* Every instance's, at once in this process and a moment later in others. */
+- (void)hidePrecise:(NSMenuItem *)m {
+   (void)m;
+   [self save:S_HIDE value:!mt_ui_precise_hidden()];
+}
+- (void)save:(int)which value:(unsigned)v {
+   if (!saveSetting(which, v)) {
+      logLine(@"could not save the settings in ~/Library/" SETTINGS);
       NSBeep();
    }
+   mt_gui_read_settings();
 }
 /* REC is red while armed and flashes while it records, as the unit's LED; ERASE is there only then. */
 - (BOOL)recLit { return [self recording] && !([self playing] & 2); }
@@ -1219,7 +1265,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_TITLE: return mix(h, [self held] ? [self heldLocksInSection:c->section lfo:0] : 0);
    case C_TAB: {
       char t[32];
-      [self cycle:c->id brief:YES text:t];
+      [self cycle:c->id text:t];
       return mixText(mix(mix(mix(h, c->id == _tab), [self held] ? [self heldLocksInSection:4 lfo:c->id] : 0), [self lfoSignature:c->id]), t);
    }
    case C_KNOB: case C_SLIDER: {
@@ -1229,7 +1275,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
-      if (isTimed(ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT */
+      if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL; or it is hidden */
          char t[CLAP_NAME_SIZE];
          [self valueOf:c text:t];
          h = mixText(h, t);
@@ -1268,6 +1314,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil && !(_scrollRec && _scrollTouch)) [self endScroll];
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
    if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
+   if (CACurrentMediaTime() > _settingsAt) { _settingsAt = CACurrentMediaTime() + kSettingsPause; followSettings(); }
    [self checkHolds];
    if (![self armed]) _erasing = 0;
    if ([self focused] != _focus) { _focus = !_focus; self.needsDisplay = YES; }   /* its frame */

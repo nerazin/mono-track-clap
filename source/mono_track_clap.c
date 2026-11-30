@@ -29,6 +29,7 @@
 #include <string.h>
 #include <strings.h>
 #include "mono_track.h"
+#include "mono_track_units.h"
 #include "mono_track_ui.h"
 
 typedef struct {
@@ -87,7 +88,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.13.2", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.14.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -212,12 +213,15 @@ enum { QUEUE_NONE = -2, QUEUE_KIT = -1 };
 /* In samples. A host position this far behind the last one is rounding, not a jump back. */
 #define SEQ_SLACK 32.0
 
-typedef struct {
+typedef struct Plugin {
    clap_plugin_t plugin;
    const clap_host_t *host;
+   struct Plugin *next;               /* the process's other instances (main thread) */
    int machine;
    _Atomic uint64_t value[NPARAM];    /* parameter values (double bits): host thread and audio thread */
    _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, SPD's and DTIM's by the tempo or the bar */
+   _Atomic bool text_due;             /* DEP's by DEL, which may be automated: the host is asked to look a few times a second */
+   uint32_t text_wait;                /* samples until it may be asked again */
    _Atomic bool pattern_loaded;       /* new state: the sounding locks are stale */
    _Atomic uint8_t ui_flag[NPARAM];   /* editor -> host: see UI_* */
    bool ui_open[NPARAM];              /* gestures the host has been told about */
@@ -694,9 +698,20 @@ static void seq_stop(Plugin *s) {
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
 }
 
-static bool plug_init(const clap_plugin_t *p) { (void)p; return true; }
+static Plugin *instances;
+static bool plug_init(const clap_plugin_t *p) {
+   Plugin *s = p->plugin_data;
+#ifndef MT_CHECK
+   mt_gui_read_settings();   /* first: the new one has shown no texts yet */
+#endif
+   s->next = instances;
+   instances = s;
+   return true;
+}
 static void plug_destroy(const clap_plugin_t *p) {
    Plugin *s = p->plugin_data;
+   for (Plugin **i = &instances; *i; i = &(*i)->next)
+      if (*i == s) { *i = s->next; break; }
 #ifndef MT_CHECK
    if (s->gui) mt_gui_destroy(s->gui);
 #endif
@@ -750,19 +765,29 @@ static void plug_reset(const clap_plugin_t *p) { reset(p->plugin_data); }
 #ifndef MT_CHECK
 static void rec_done(const clap_plugin_t *p);
 #endif
+static void rescan(const Plugin *s, clap_param_rescan_flags what) {
+   const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
+   if (hp && hp->rescan) hp->rescan(s->host, what);
+}
 static void plug_on_main(const clap_plugin_t *p) {
    Plugin *s = p->plugin_data;
 #ifndef MT_CHECK
    if (atomic_exchange(&s->rec_ended, false)) rec_done(p);
 #endif
-   if (!atomic_exchange(&s->text_dirty, false)) return;
-   const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
-   if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_TEXT);
+   if (atomic_exchange(&s->text_dirty, false)) rescan(s, CLAP_PARAM_RESCAN_TEXT);
 }
 
 static void texts_changed(Plugin *s) {
    atomic_store(&s->text_dirty, true);
    if (s->host->request_callback) s->host->request_callback(s->host);
+}
+
+/* A parameter was set to x: another's text may come from it. */
+static void text_follows(Plugin *s, int id, double was, double x) {
+   if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
+   else if (x != was)
+      for (int k = 0; k < 8; ++k)
+         if (id < 8 && mu_kind(s->machine, k) && mu_beside(mu_kind(s->machine, k)) == id) atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
 }
 
 static void event(Plugin *s, const clap_event_header_t *h) {
@@ -771,10 +796,10 @@ static void event(Plugin *s, const clap_event_header_t *h) {
       const clap_event_param_value_t *e = (const void *)h;
       if (e->param_id < NPARAM && e->note_id == -1 && e->port_index == -1 && e->channel == -1 && e->key == -1 && isfinite(e->value)) {
          const int id = (int)e->param_id;
-         const double x = clamp(e->value, lo_of(id), hi_of(id));
-         if (id < MT_LOCKS && x != value(s, id)) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);   /* a new value replaces a sounding lock, as a knob does on the unit */
+         const double x = clamp(e->value, lo_of(id), hi_of(id)), was = value(s, id);
+         if (id < MT_LOCKS && x != was) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);   /* a new value replaces a sounding lock, as a knob does on the unit */
          set_value(s, id, x);
-         if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
+         text_follows(s, id, was, x);
       }
    } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const clap_event_param_mod_t *e = (const void *)h;
@@ -853,6 +878,11 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
    if (out->channel_count < 2 || (!out->data32 && !out->data64)) return CLAP_PROCESS_ERROR;
    s->tempo = pr->transport && (pr->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && isfinite(pr->transport->tempo) ? pr->transport->tempo : 120.0;
    follow_tempo(s, pr->transport);
+   s->text_wait -= s->text_wait < pr->frames_count ? s->text_wait : pr->frames_count;
+   if (!s->text_wait && atomic_exchange_explicit(&s->text_due, false, memory_order_relaxed)) {
+      texts_changed(s);
+      s->text_wait = (uint32_t)(s->rate / 5);
+   }
    if (atomic_exchange_explicit(&s->pattern_loaded, false, memory_order_relaxed)) {
       seq_clear(s);
       s->seq_clock = SEQ_STOPPED;   /* a new pattern: placed again at the next sample, as at a start */
@@ -1101,10 +1131,31 @@ static bool cycle_pick(double whole, int mult_now, int *spd, int *mult) {
    }
    return true;
 }
-static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *out, uint32_t cap) {
-   const Plugin *s = p->plugin_data;
-   const int id = (int)cid, m = s->machine;
-   if (cid >= NPARAM || !out || !cap || !isfinite(v)) return false;
+/* The knobs that read in real units too, in brackets: SPD, DTIM and mono_track_units.h's. */
+static bool precise(int m, int id) { return list_field(id) == L_SPD || id == P_DTIM || mu_kind(m, id); }
+static _Atomic bool precise_hidden;   /* a setting of the editor's: none of them reads so, in any instance */
+/* The parameter such a text also comes from: MULT for an SPD, DEL for DEP. -1: none. */
+static int beside(int m, int id) {
+   return list_field(id) == L_SPD ? id - L_SPD + L_MULT : mu_kind(m, id) ? mu_beside(mu_kind(m, id)) : -1;
+}
+static void number_text(int m, int id, double v, char *out, uint32_t cap) {
+   if (bipolar(m, id)) signed_text(out, cap, "%+.1f", v - 64);
+   else snprintf(out, cap, "%.1f", v);
+}
+/* An FX machine's knob, and what it does at the value that reads so. */
+static void unit_text(int m, int id, double v, double by, char *out, uint32_t cap) {
+   const MuKind kind = mu_kind(m, id);
+   double x = lrint(clamp(v, 0, 127) * 10) / 10.0;
+   if (mu_cut(kind) && knob_word(x) >> 16 > knob_word(v) >> 16) x -= 0.1;   /* 63.96 plays as 63 and reads 63.9 */
+   char n[32], t[32];
+   number_text(m, id, x, n, sizeof n);
+   mu_text(kind, mu_value(kind, knob_word(x), knob_word(by)), t, sizeof t);
+   snprintf(out, cap, "%s (%s)", n, t);
+}
+/* by: the value of the parameter beside() names. */
+static void text_of(const Plugin *s, int id, double v, double by, char *out, uint32_t cap) {
+   const int m = s->machine;
+   const bool hide = atomic_load_explicit(&precise_hidden, memory_order_relaxed);
    if (list_field(id) >= 0) {
       const int k = (int)lrint(clamp(v, 0, hi_of(id)));
       switch (list_field(id)) {
@@ -1115,7 +1166,8 @@ static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *
       case L_MULT: snprintf(out, cap, "%s", lfo_mult[k]); break;
       case L_SPD: {   /* the cycle beside it, as Mono Delay's Time has its milliseconds */
          char t[32];
-         cycle_text(s, k, (int)lrint(value(s, id - L_SPD + L_MULT)), false, t, sizeof t);
+         if (hide) { snprintf(out, cap, "%d", k); break; }
+         cycle_text(s, k, (int)lrint(by), false, t, sizeof t);
          snprintf(out, cap, "%d (%s)", k, t);
          break;
       }
@@ -1136,9 +1188,15 @@ static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *
       else ratio_text(out, cap, dyn_ratio(id, knob_word(v)), false);
    } else if (id == P_BEND) snprintf(out, cap, "%s", range_name[(int)lrint(clamp(v, 0, 7))]);
    else if (id == P_MTUNE) snprintf(out, cap, "%.1f Hz", lrint(clamp(v, 400, 499.9) * 10) / 10.0);
-   else if (id == P_DTIM) echo_text(s, v, out, cap);
-   else if (bipolar(m, id)) signed_text(out, cap, "%+.1f", v - 64);
-   else snprintf(out, cap, "%.1f", v);
+   else if (id == P_DTIM && !hide) echo_text(s, v, out, cap);
+   else if (mu_kind(m, id) && !hide) unit_text(m, id, v, by, out, cap);
+   else number_text(m, id, v, out, cap);
+}
+static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *out, uint32_t cap) {
+   const Plugin *s = p->plugin_data;
+   if (cid >= NPARAM || !out || !cap || !isfinite(v)) return false;
+   const int by = beside(s->machine, (int)cid);
+   text_of(s, (int)cid, v, by < 0 ? 0 : value(s, by), out, cap);
    return true;
 }
 static int match(const char *text, const char *const *names, int n) {
@@ -1146,10 +1204,7 @@ static int match(const char *text, const char *const *names, int n) {
       if (!strcasecmp(text, names[i])) return i;
    return -1;
 }
-static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *text, double *v) {
-   const Plugin *s = p->plugin_data;
-   const int id = (int)cid;
-   if (cid >= NPARAM || !text || !v) return false;
+static bool value_of(const Plugin *s, int id, const char *text, double by, double *v) {
    if (list_field(id) >= 0) {
       const char *const *list[8] = {lfo_page, NULL, lfo_trig, lfo_wave, lfo_mult, NULL, NULL, NULL};
       const int f = list_field(id);
@@ -1162,11 +1217,14 @@ static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *te
             if (!strcasecmp(text, dest_name(s->machine, page, d))) { *v = d; return true; }
       }
    }
+   const int m = s->machine;
    const bool spd = list_field(id) == L_SPD;
-   if (spd || id == P_DTIM) {
+   if (precise(m, id)) {
       double whole;
-      if (cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
-         const double k = spd ? 128.0 / whole / (1 << (int)lrint(value(s, id - L_SPD + L_MULT))) : 256 * whole;
+      if (mu_kind(m, id)) {
+         if (mu_typed(mu_kind(m, id), text, knob_word(by), v)) return true;
+      } else if (cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
+         const double k = spd ? 128.0 / whole / (1 << (int)lrint(by)) : 256 * whole;
          if (!(k >= 0.5 && (spd ? k <= 128 : k < 128.5))) return false;
          *v = spd ? clamp(round(k), 1, 127) : round(k) - 1;
          return true;
@@ -1184,7 +1242,6 @@ static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *te
       const int i = match(text, range_name, 8);
       if (i >= 0) { *v = i; return true; }
    }
-   const int m = s->machine;
    if (is_onoff(m, id)) {
       if (!strcasecmp(text, "on")) { *v = 127; return true; }
       if (!strcasecmp(text, "off")) { *v = 0; return true; }
@@ -1216,12 +1273,22 @@ static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *te
       const double k = id ? 64 * sqrt(fmax(x, 0)) : 64 * x;
       double w = ceil(k * 65536 - 1e-6);
       char t[CLAP_NAME_SIZE];   /* an exact ratio reads "1/8" or "0.0"; the cut-off ".125" or ".000" is the word above it */
-      if (params_to_text(p, cid, w / 65536, t, sizeof t) && strcmp(t, text) && params_to_text(p, cid, (w + 1) / 65536, t, sizeof t) && !strcmp(t, text)) ++w;
+      text_of(s, id, w / 65536, 0, t, sizeof t);
+      if (strcmp(t, text)) {
+         text_of(s, id, (w + 1) / 65536, 0, t, sizeof t);
+         if (!strcmp(t, text)) ++w;
+      }
       *v = clamp(w / 65536, 0, 127);
       return true;
    }
    *v = clamp(bipolar(m, id) ? x + 64 : x, lo_of(id), hi_of(id));
    return true;
+}
+static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *text, double *v) {
+   const Plugin *s = p->plugin_data;
+   if (cid >= NPARAM || !text || !v) return false;
+   const int by = beside(s->machine, (int)cid);
+   return value_of(s, (int)cid, text, by < 0 ? 0 : value(s, by), v);
 }
 static void params_flush(const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *out) {
    const uint32_t n = in && in->size && in->get ? in->size(in) : 0;
@@ -1339,8 +1406,7 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
 #ifndef MT_CHECK
    if (s->gui) mt_gui_loaded(s->gui);
 #endif
-   const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
-   if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+   rescan(s, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
    return true;
 }
 static bool state_save(const clap_plugin_t *p, const clap_ostream_t *st) { return state_save_for(p, st, CLAP_STATE_CONTEXT_FOR_PROJECT); }
@@ -1413,19 +1479,31 @@ void mt_ui_try(const clap_plugin_t *p, int id, double x) {
    Plugin *s = p->plugin_data;
    x = clamp(x, lo_of(id), hi_of(id));
    if (stepped(id)) x = round(x);
-   if (id < MT_LOCKS && x != value(s, id)) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
+   const double was = value(s, id);
+   if (id < MT_LOCKS && x != was) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
    set_value(s, id, x);
-   if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
+   text_follows(s, id, was, x);
 }
-void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, bool brief, char *out, uint32_t cap) { cycle_text(p->plugin_data, spd, mult, brief, out, cap); }
+void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, char *out, uint32_t cap) {
+   *out = 0;
+   if (!mt_ui_precise_hidden()) cycle_text(p->plugin_data, spd, mult, true, out, cap);
+}
+bool mt_ui_precise(const clap_plugin_t *p, int id) { return precise(((const Plugin *)p->plugin_data)->machine, id); }
+int mt_ui_beside(const clap_plugin_t *p, int id) { return beside(((const Plugin *)p->plugin_data)->machine, id); }
+void mt_ui_text(const clap_plugin_t *p, int id, double v, double by, char *out, uint32_t cap) { text_of(p->plugin_data, id, v, by, out, cap); }
+bool mt_ui_value(const clap_plugin_t *p, int id, const char *text, double by, double *v) { return value_of(p->plugin_data, id, text, by, v); }
+bool mt_ui_precise_hidden(void) { return atomic_load_explicit(&precise_hidden, memory_order_relaxed); }
+void mt_ui_hide_precise(bool hide) {
+   if (atomic_exchange_explicit(&precise_hidden, hide, memory_order_relaxed) == hide) return;
+   for (const Plugin *s = instances; s; s = s->next) rescan(s, CLAP_PARAM_RESCAN_TEXT);
+}
 bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult) {
    double whole;
    return cycle_typed(p->plugin_data, text, &whole) && cycle_pick(whole, mult_now, spd, mult);
 }
 void mt_ui_tried(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;
-   const clap_host_params_t *hp = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_PARAMS) : NULL;
-   if (hp && hp->rescan) hp->rescan(s->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+   rescan(s, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 }
 void mt_ui_set(const clap_plugin_t *p, int id, double x) {
    Plugin *s = p->plugin_data;
@@ -1661,6 +1739,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    s->rate = NATIVE;
    for (int i = 0; i < NPARAM; ++i) atomic_init(&s->value[i], to_bits(def_of(m, i)));
    atomic_init(&s->text_dirty, false);
+   atomic_init(&s->text_due, false);
    atomic_init(&s->pattern_loaded, false);
    atomic_init(&s->ui.trig, 0);
    atomic_init(&s->ui.length, 16);

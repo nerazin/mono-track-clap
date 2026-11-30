@@ -69,8 +69,14 @@ bool mt_ui_resize(const clap_plugin_t *p, int percent);   /* asks the host for t
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
 bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
 bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */
-void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, bool brief, char *out, uint32_t cap);   /* an LFO's cycle as a note value */
+void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, char *out, uint32_t cap);   /* an LFO's cycle as a note value that fits a tab; hidden: "" */
 bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult);   /* the SPD and MULT nearest to a typed one */
+bool mt_ui_precise(const clap_plugin_t *p, int id);   /* the knob reads in real units too, in brackets */
+int mt_ui_beside(const clap_plugin_t *p, int id);     /* the parameter that such a text also comes from, or -1 */
+void mt_ui_text(const clap_plugin_t *p, int id, double v, double by, char *out, uint32_t cap);    /* as value_to_text; by: that parameter's value */
+bool mt_ui_value(const clap_plugin_t *p, int id, const char *text, double by, double *v);         /* as text_to_value */
+bool mt_ui_precise_hidden(void);          /* a setting, every instance's: no text in brackets but the unit's own */
+void mt_ui_hide_precise(bool hide);       /* and every instance's host reads its texts again */
 void mt_ui_set_length(const clap_plugin_t *p, int length);   /* fills pages it reaches, as the unit does */
 bool mt_ui_page_empty(const clap_plugin_t *p, int page);   /* no trig and no lock on it, past the length too */
 void mt_ui_copy_page(const clap_plugin_t *p, int page);
@@ -81,6 +87,7 @@ int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */
 
 /* The editor (mono_track_gui.m). */
 enum { MT_GUI_W = 1368, MT_GUI_H = 388 };
+void mt_gui_read_settings(void);
 uint32_t mt_gui_default_width(void);   /* what the user set for new instances, or MT_GUI_W; reads the settings file */
 void *mt_gui_create(const clap_plugin_t *p, MtUi *ui);
 void mt_gui_destroy(void *gui);

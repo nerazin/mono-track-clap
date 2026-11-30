@@ -34,6 +34,10 @@
  *    one and modulation; a length typed there picks the nearest DTIM, or locks it
  *  - an FX machine's editor (PHASER): its unused knob takes no typing, its INP
  *    reads 0.0 at 64 and takes a typed -6
+ *  - every FX machine's knobs have what they do in real units on a second line, which fits; DEP's follows DEL, a held lock of
+ *    it, a sounding one and its modulation; a text with a unit typed picks the nearest value, or locks it
+ *  - Hide Precise Values: every editor and every host's texts at once, but the unit's own; kept in the settings file beside
+ *    what else is there; a change of the file from elsewhere is followed; what cannot be saved changes nothing
  *  - the size: saved in the state but not in a preset, not moved by a load once the editor was
  *    opened, marked dirty once when a resize has paused and never by opening; the default size
  *    is what new instances and old states open at, and a bad settings file is the design size
@@ -70,6 +74,7 @@
  *  - a trig is one named step in the host's undo, a lock drag one step, and no change stays open */
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <objc/runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,8 +88,8 @@ enum { PAT = 8 + 8 * NPARAM, LOCKS = PAT + 10, WIDTH = LOCKS + UI_STEPS * UI_LOC
 
 static int flushes, begins, ends, values;
 static void host_flush(const clap_host_params_t *x);
-static int rescans;   /* of the values */
-static void h_rescan(const clap_host_t *h, clap_param_rescan_flags f) { (void)h; rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0; }
+static int rescans, textRescans;   /* of the values; of the texts */
+static void h_rescan(const clap_host_t *h, clap_param_rescan_flags f) { (void)h; rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0; textRescans += (f & CLAP_PARAM_RESCAN_TEXT) != 0; }
 static void h_clear(const clap_host_t *h, clap_id i, clap_param_clear_flags f) { (void)h; (void)i; (void)f; }
 static void h_flush(const clap_host_t *h) { (void)h; ++flushes; }
 static const clap_host_params_t host_params = {h_rescan, h_clear, h_flush};
@@ -1431,7 +1436,7 @@ int main(int argc, char **argv) {
    mouse(NSEventTypeLeftMouseDown, sizeX, sizeY, 0, 1);   /* the menu takes the mouseUp */
    open = nil;
    CHECK(!brightIn(strip), "the sign stays lit when its menu closes");
-   CHECK(menus == 1 && menu.numberOfItems == 7 && !menu.autoenablesItems && menu.itemArray[5].isSeparatorItem, "%d menus, %ld lines", menus, (long)menu.numberOfItems);
+   CHECK(menus == 1 && menu.numberOfItems == 9 && !menu.autoenablesItems && menu.itemArray[5].isSeparatorItem, "%d menus, %ld lines", menus, (long)menu.numberOfItems);
    CHECK(fabs(menuAt.x - 176) < 1 && menuAt.y >= 14 && menuAt.y < 20, "the menu at %g, %g", menuAt.x, menuAt.y);
    static const int pct[5] = {50, 75, 100, 125, 150};
    for (int k = 0; k < 5; ++k) {
@@ -1814,7 +1819,7 @@ int main(int argc, char **argv) {
       dbl(kx(0, 6), vy(6));
       CHECK(!field(), "the unused knob opened a field");
       char t[CLAP_NAME_SIZE];
-      CHECK(PA->value_to_text(P, P_SYN + 7, 64, t, sizeof t) && !strcmp(t, "0.0"), "PHASER INP at 64 reads %s", t);
+      CHECK(PA->value_to_text(P, P_SYN + 7, 64, t, sizeof t) && !strcmp(t, "0.0 (0.0 dB)"), "PHASER INP at 64 reads %s", t);
       dbl(kx(0, 7), vy(7));
       NSTextField *fd = field();
       CHECK(fd && !strcmp(fd.stringValue.UTF8String, "0.0"), "INP's field: %s", fd ? fd.stringValue.UTF8String : "none");
@@ -1827,6 +1832,295 @@ int main(int argc, char **argv) {
       g->destroy(P);
       [W close];
       P->destroy(P);
+   }
+
+   /* the FX machines' knobs in real units, and hiding those */
+   {
+      typedef struct { char t[64]; NSRect r; CGFloat w, size; } Text;
+      static Text text[256];
+      static int texts;
+      Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+      void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+      IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+         if (texts < 256) {
+            snprintf(text[texts].t, sizeof text[0].t, "%s", t.UTF8String);
+            text[texts].r = at;
+            text[texts].w = [t sizeWithAttributes:a].width;
+            text[texts++].size = ((NSFont *)a[NSFontAttributeName]).pointSize;
+         }
+         real(t, @selector(drawInRect:withAttributes:), at, a);
+      }));
+      void (^draw)(void) = ^{ pump(); texts = 0; rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H)); };
+      const Text *(^under)(CGFloat, CGFloat, CGFloat) = ^const Text *(CGFloat x, CGFloat y, CGFloat size) {
+         for (int i = 0; i < texts; ++i)
+            if (NSPointInRect(NSMakePoint(x, y), text[i].r) && text[i].size == size) return &text[i];
+         return NULL;
+      };
+      int (^sized)(CGFloat) = ^int(CGFloat size) {   /* how many texts of this size are in the panels, each once: a view may draw twice */
+         int n = 0;
+         for (int i = 0; i < texts; ++i) {
+            BOOL again = NO;
+            for (int j = 0; j < i; ++j) again |= text[j].size == size && NSEqualRects(text[j].r, text[i].r);
+            n += text[i].size == size && text[i].t[0] && text[i].r.origin.y < 266 && !again;
+         }
+         return n;
+      };
+      const char *(^number)(int) = ^const char *(int k) { const Text *t = under(kx(0, k), ky(k) + 37, 10); return t ? t->t : "(none)"; };
+      const char *(^unit)(int) = ^const char *(int k) { const Text *t = under(kx(0, k), ky(k) + 49, 8.5); return t ? t->t : "(none)"; };
+      NSTextField *(^field)(void) = ^NSTextField *(void) {
+         for (NSView *v in V.subviews) if ([v isKindOfClass:NSTextField.class]) return (NSTextField *)v;
+         return nil;
+      };
+      void (^type)(int, const char *, SEL) = ^(int k, const char *t, SEL how) {
+         dbl(kx(0, k), ky(k) + 37);
+         CHECK(field() && [field().currentEditor isKindOfClass:NSTextView.class], "no field to type '%s' into", t);
+         flush();
+         undoSteps = undoCancels = begins = ends = values = rescans = dirties = 0;
+         NSTextView *ed = (NSTextView *)field().currentEditor;
+         [ed selectAll:nil];
+         [ed insertText:[NSString stringWithUTF8String:t] replacementRange:ed.selectedRange];
+         [ed doCommandBySelector:how];
+         pump();
+      };
+      const SEL enter = @selector(insertNewline:), esc = @selector(cancelOperation:);
+      static const char *const fx[7] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger"};
+      static const int lines[7] = {1, 5, 7, 7, 1, 5, 6};   /* knobs of SYN with a second line */
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      const clap_plugin_gui_t *g;
+      MtUi *ui;
+      for (int f_ = 0; f_ < 7; ++f_) {
+         char id[64], name[32];
+         snprintf(id, sizeof id, "works.reconstruction.monotrack.%s", fx[f_]);
+         P = f->create_plugin(f, &host, id);
+         CHECK(P && P->init(P), "create %s", fx[f_]);
+         PA = P->get_extension(P, CLAP_EXT_PARAMS);
+         g = P->get_extension(P, CLAP_EXT_GUI);
+         CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "%s gui", fx[f_]);
+         V = W.contentView.subviews.firstObject;
+         draw();
+         CHECK(sized(8.5) == lines[f_] + 2, "%s: %d second lines, with DTIM's and SPD's", fx[f_], sized(8.5));
+         snprintf(name, sizeof name, "29_units_%s", fx[f_]);
+         shot(dir, name);
+         for (int k = 0; k < 8; ++k) {
+            char t[CLAP_NAME_SIZE], longest[CLAP_NAME_SIZE] = "";
+            int at_[4] = {0, 127, 64, 0};
+            size_t most = 0;
+            for (int v = 0; v < 128; ++v) {   /* drawn at both ends, the centre and where it is longest */
+               CHECK(PA->value_to_text(P, P_SYN + k, v, t, sizeof t), "text");
+               const size_t n = [NSString stringWithUTF8String:t].length;
+               if (n > most) { most = n; at_[3] = v; strcpy(longest, t); }
+            }
+            for (int j = 0; j < 4 && strchr(longest, '('); ++j) {
+               setp(P_SYN + k, at_[j]);
+               draw();
+               char both[CLAP_NAME_SIZE];
+               snprintf(both, sizeof both, "%s (%s)", number(k), unit(k));
+               CHECK(PA->value_to_text(P, P_SYN + k, at_[j], t, sizeof t) && !strcmp(t, both), "%s knob %d at %d: drawn '%s', not '%s'", fx[f_], k, at_[j], both, t);
+               const Text *a = under(kx(0, k), ky(k) + 49, 8.5);
+               CHECK(a->w <= a->r.size.width && NSContainsRect(NSInsetRect(NSMakeRect(kx(0, k) - 27, ky(k) - 50, 54, 104), -3, -3), a->r), "%s: '%s' is %g wide", fx[f_], a->t, a->w);
+            }
+         }
+         g->destroy(P);
+         P->destroy(P);
+      }
+      /* DEP's line is of DEL, as DEL is written */
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.chorus");
+      CHECK(P && P->init(P), "create CHORUS");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "CHORUS gui");
+      V = W.contentView.subviews.firstObject;
+      ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
+      draw();
+      CHECK(!strcmp(unit(0), "11.6 ms") && !strcmp(unit(1), "±5.62 ms") && !strcmp(unit(2), "0.50 Hz"), "CHORUS: %s, %s, %s", unit(0), unit(1), unit(2));
+      ndirty = 0;
+      setp(0, 127);
+      pump();
+      CHECK(redrawn(kx(0, 1), ky(1) + 49), "DEL leaves DEP's old line drawn");
+      draw();
+      CHECK(!strcmp(unit(0), "22.7 ms") && !strcmp(unit(1), "±11.2 ms"), "DEL 127: %s, %s", unit(0), unit(1));
+      pump(); ndirty = 0; pump();
+      CHECK(!redrawn(kx(0, 1), ky(1) + 49), "it redraws for nothing");
+      setp(0, 64);
+      flush();
+      right(padx(2), PADY);
+      drag(kx(0, 0), ky(0), 40);
+      draw();
+      const int locked = lockv(2, 0);
+      char want[32];
+      snprintf(want, sizeof want, "±%.2f ms", 0.5 * locked / 128.0 * 992 / 44.1);
+      CHECK(locked >= 0 && locked != 64 && !strcmp(unit(1), want), "DEL locked at %d: %s, not %s", locked, unit(1), want);
+      type(1, "1 ms", enter);   /* DEP, of the held step's DEL */
+      const int dep = lockv(2, 1);
+      CHECK(fabs(dep / 128.0 * locked / 128.0 * 992 / 44.1 - 1) < 0.1 && val(1) == 64 && lockv(3, 1) == -1 && undoSteps == 1, "DEP typed 1 ms: locked at %d of DEL %d", dep, locked);
+      right(padx(2), PADY);
+      right(padx(5), PADY);
+      type(1, "1 ms", enter);   /* this step has no lock of DEL: the kit's */
+      CHECK(lockv(5, 1) == (int)lrint(1 / (64 / 128.0 * 992 / 44.1) * 128), "DEP typed on a step without DEL: %d", lockv(5, 1));
+      right(padx(5), PADY);
+      type(1, "2 ms", enter);
+      flush();
+      CHECK(fabs(val(1) / 128 * 0.5 * 992 / 44.1 - 2) < 0.01 && values == 1 && !undoSteps, "DEP typed 2 ms: %g, %d values, %d steps", val(1), values, undoSteps);
+      type(1, "20 ms", enter);
+      CHECK(field(), "20 ms is further than DEP goes");
+      [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+      pump();
+      setp(1, 64);
+      atomic_store(&ui->active[0], 32);
+      draw();
+      CHECK(!strcmp(unit(0), "5.99 ms") && !strcmp(unit(1), "±2.81 ms"), "a lock of DEL sounding: %s, %s", unit(0), unit(1));
+      atomic_store(&ui->active[0], -1);
+      atomic_store(&ui->mod[0], 32);
+      draw();
+      CHECK(!strcmp(unit(0), "17.2 ms") && !strcmp(unit(1), "±8.44 ms"), "DEL modulated: %s, %s", unit(0), unit(1));
+      atomic_store(&ui->mod[0], 0);
+      /* the field holds the number alone; a value with a unit, or a plain one */
+      setp(2, 64);
+      dbl(kx(0, 2), ky(2) + 49);
+      CHECK(field() && !strcmp(field().stringValue.UTF8String, "64.0"), "the field holds '%s'", field() ? field().stringValue.UTF8String : "(none)");
+      [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+      pump();
+      type(2, "2 s", enter);
+      CHECK(val(2) == 64, "SPD typed 2 s: %g", val(2));
+      type(2, "10", enter);
+      CHECK(val(2) == 10, "SPD typed 10: %g", val(2));
+      type(2, "10 dB", enter);
+      CHECK(field() && val(2) == 10, "SPD typed 10 dB: %g", val(2));
+      [(NSTextView *)field().currentEditor doCommandBySelector:esc];
+      pump();
+      setp(2, 64);
+      flush();
+
+      /* Hide Precise Values: a line in the size sign's menu */
+      __block NSMenu *menu = nil;
+      __block BOOL hidesNow = NO;
+      Method mp = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+      IMP was_mp = method_setImplementation(mp, imp_implementationWithBlock(^BOOL(NSMenu *n, NSMenuItem *it, NSPoint o, NSView *v) {
+         menu = n;
+         if (hidesNow) { NSMenuItem *h = n.itemArray.lastObject; [NSApp sendAction:h.action to:h.target from:h]; }
+         return YES;
+      }));
+      void (^toggle)(void) = ^{ hidesNow = YES; click(200, 7); hidesNow = NO; };
+      static char settings[1200], folder[1200], file[512];
+      snprintf(settings, sizeof settings, "%s/Library/Application Support/Mono Track.settings", home);
+      snprintf(folder, sizeof folder, "mkdir -p '%s/Library/Application Support'", home);
+      CHECK(!system(folder), "the folder");
+      const char *(^read)(void) = ^const char *{
+         FILE *sf = fopen(settings, "r");
+         const size_t n = sf ? fread(file, 1, sizeof file - 1, sf) : 0;
+         if (sf) fclose(sf);
+         file[n] = 0;
+         return file;
+      };
+      void (^write_)(const char *) = ^(const char *t) { FILE *sf = fopen(settings, "w"); CHECK(sf && fputs(t, sf) >= 0 && !fclose(sf), "write the settings"); };
+      void (^wait)(void) = ^{ [NSThread sleepForTimeInterval:0.55]; pump(); };
+      write_("editor_width 1368\nhide_precisely 7\n\nno\xe9l and the rest\n");
+      wait();
+      const clap_plugin_t *other = f->create_plugin(f, &host, "works.reconstruction.monotrack.ens");   /* no editor open */
+      CHECK(other && other->init(other), "create another");
+      click(200, 7);
+      CHECK(menu.numberOfItems == 9 && menu.itemArray[7].isSeparatorItem && !strcmp(menu.itemArray[8].title.UTF8String, "Hide Precise Values") && menu.itemArray[8].enabled && !menu.itemArray[8].state, "the line: %s", menu.itemArray.lastObject.title.UTF8String);
+      draw();
+      CHECK(sized(8.5) == 9 && sized(7.5) == 3, "before: %d second lines, %d cycles", sized(8.5), sized(7.5));
+      const uint64_t shownHash = viewHash();
+      CGFloat (^name)(void) = ^CGFloat { for (int i = 0; i < texts; ++i) if (!strcmp(text[i].t, "LFO1") && text[i].size == 12) return text[i].r.origin.y; return -1; };
+      CHECK(name() == 18, "LFO1 over its cycle: %g", name());
+      rescans = textRescans = undoSteps = dirties = values = 0;
+      toggle();
+      draw();
+      CHECK(name() == 22, "LFO1 alone is in the middle of its tab: %g", name());
+      CHECK(!sized(8.5) && !sized(7.5), "hidden: %d second lines, %d cycles", sized(8.5), sized(7.5));
+      CHECK(!strcmp(number(0), "64.0") && !strcmp(number(1), "64.0") && !strcmp(number(7), "0.0"), "the numbers stay: %s %s %s", number(0), number(1), number(7));
+      CHECK(textRescans == 2 && !rescans && !undoSteps && !dirties && !values, "two hosts read the texts again: %d, %d of values, %d steps", textRescans, rescans, undoSteps);
+      CHECK(!strcmp(read(), "editor_width 1368\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 1\n"), "the file: %s", file);
+      char t[CLAP_NAME_SIZE];
+      CHECK(PA->value_to_text(P, 2, 64, t, sizeof t) && !strcmp(t, "64.0"), "the host's text: %s", t);
+      shot(dir, "30_hidden");
+      click(200, 7);
+      CHECK(menu.itemArray[8].state, "no tick");
+      type(2, "1 Hz", enter);   /* typing a unit still works */
+      CHECK(fabs(val(2) - 90.5) < 0.2, "typed 1 Hz: %g", val(2));
+      setp(2, 64);
+      {   /* the light hugs the one line */
+         draw();
+         int lit[3], low[3];
+         [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(kx(0, 2), ky(2) + 37) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+         pump();
+         pixel(kx(0, 2) - 12, ky(2) + 31, lit);
+         pixel(kx(0, 2) - 12, ky(2) + 50, low);
+         CHECK(lit[0] > 40 && low[0] < 40, "the light: %d %d", lit[0], low[0]);
+         [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(600, 3) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+         pump();
+      }
+      /* the default size keeps it, and the other lines */
+      CHECK(g->set_size(P, 1710, 485), "125%%");
+      resizeMode = 1;
+      click(200, 7);
+      CHECK(!strncmp(menu.itemArray[6].title.UTF8String, "Set 125%", 8), "%s", menu.itemArray[6].title.UTF8String);
+      [NSApp sendAction:menu.itemArray[6].action to:menu.itemArray[6].target from:menu.itemArray[6]];
+      CHECK(!strcmp(read(), "editor_width 1710\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 1\n"), "the file after a size: %s", file);
+      CHECK(g->set_size(P, 1368, 388), "100%%");
+      wait();
+      /* back */
+      textRescans = 0;
+      toggle();
+      draw();
+      CHECK(sized(8.5) == 9 && sized(7.5) == 3 && textRescans == 2 && viewHash() == shownHash, "shown again: %d, %d, %d rescans", sized(8.5), sized(7.5), textRescans);
+      CHECK(!strcmp(read(), "editor_width 1710\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 0\n"), "the file: %s", file);
+      /* another process changes the file: the open editor sees it within a moment, and the hosts hear */
+      textRescans = 0;
+      write_("hide_precise 1\n");
+      wait();
+      draw();
+      CHECK(!sized(8.5) && textRescans == 2, "from elsewhere: %d second lines, %d rescans", sized(8.5), textRescans);
+      wait();
+      CHECK(textRescans == 2, "again for nothing: %d", textRescans);
+      unlink(settings);
+      wait();
+      draw();
+      CHECK(sized(8.5) == 9 && textRescans == 4, "the file gone: %d second lines, %d rescans", sized(8.5), textRescans);
+      static const char *const no[] = {"", "hide_precise", "hide_precise 0", "hide_precise x\n", "hide_precisely 1\n", "  hide_precise 1\n", "#hide_precise 1\n", "hide_precise -1\n"};
+      for (int i = 0; i < 8; ++i) {
+         write_(no[i]);
+         wait();
+         draw();
+         CHECK(sized(8.5) == 9, "'%s' hides", no[i]);
+      }
+      /* it cannot be saved: a line in the log, and nothing changes */
+      write_("editor_width 1400\n");
+      wait();
+      chmod(settings, 0444);
+      toggle();
+      draw();
+      CHECK(sized(8.5) == 9 && !strcmp(read(), "editor_width 1400\n"), "an unwritable file: %d second lines, %s", sized(8.5), file);
+      chmod(settings, 0644);
+      NSString *log = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s/Library/Logs/Mono Track.log", home] encoding:NSUTF8StringEncoding error:nil];
+      CHECK([log containsString:@"could not save the settings"], "the log says nothing");
+      /* the unit's own texts in brackets stay */
+      toggle();
+      g->destroy(P);
+      other->destroy(other);
+      P->destroy(P);
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.ens");
+      CHECK(P && P->init(P), "create ENS");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "ENS gui");
+      V = W.contentView.subviews.firstObject;
+      setp(1, 104);
+      draw();
+      const Text *ratio = under(kx(0, 1), ky(1) + 49, 10);
+      CHECK(ratio && !strcmp(ratio->t, "(3/2)") && !sized(8.5), "ENS's interval: %s", ratio ? ratio->t : "(none)");
+      shot(dir, "31_hidden_ens");
+      unlink(settings);
+      wait();
+      g->destroy(P);
+      P->destroy(P);
+      [W close];
+      method_setImplementation(mp, was_mp);
+      method_setImplementation(m, was);
    }
 
    /* an LFO's cycle as a note value, beside SPD's number and in the LFO's tab */

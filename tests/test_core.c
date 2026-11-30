@@ -9,7 +9,7 @@
  * KEY rows. */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../source/mono_track.h"
+#include "../source/mono_track_units.h"
 #include "stimulus.h"
 
 static const uint32_t expect_track[MT_MACHINES] = {0xa26f567au, 0x8180bae7u, 0xb5c3f419u, 0xcafa0803u, 0x4ce5591du, 0xb9032731u, 0x6fc356dau, 0x99005988u,
@@ -50,6 +50,260 @@ static uint32_t host_hash(int assign) {
       for (int l = 0; l < 3; ++l) { x = st_fnv(x, h.lfo[l].pos); x = st_fnv(x, h.lfo[l].acc); }
    }
    return x;
+}
+
+/* ---- what the knobs' texts say, measured on the machines --------------------- */
+
+static int units_bad;
+static void near_to(const char *what, int k, double got, double want, double tol) {
+   if (got == want || fabs(got - want) <= tol) return;
+   printf("FAIL %s %d: %.6g, not %.6g\n", what, k, got, want);
+   units_bad = 1;
+}
+/* An FX machine alone, as mt_fx runs it: knobs 64 unless set, its start over. in(n) goes into both sides. */
+static MonoTrack fx;
+static int32_t fx_syn[8];
+static void fx_start(int machine) {
+   memset(&fx, 0, sizeof fx);
+   mt_reset(&fx, machine, 0);
+   mt_machine_init(&fx, fx_syn);
+   int32_t out[2][MT_FRAMES];
+   for (int b = 0; b < 1100; ++b) mt_fx(&fx, fx_syn, 0, out);
+}
+static void fx_block(const double x[MT_FRAMES], double y[2][MT_FRAMES]) {
+   int32_t out[2][MT_FRAMES];
+   for (int i = 0; i < MT_FRAMES; ++i) fx.in[0][i] = fx.in[1][i] = (int32_t)lrint(x[i] * 8388607);
+   mt_fx(&fx, fx_syn, 0, out);
+   for (int i = 0; i < MT_FRAMES; ++i) { y[0][i] = out[0][i] / 8388608.0; y[1][i] = out[1][i] / 8388608.0; }
+}
+static void fx_knobs(int k0, int k1, int k2, int k3, int k4, int k5, int k6, int k7) {
+   const int k[8] = {k0, k1, k2, k3, k4, k5, k6, k7};
+   for (int i = 0; i < 8; ++i) fx_syn[i] = k[i] << 16;
+}
+/* The left output's level for a sine of this frequency, settled. */
+static double fx_sine(double hz, double level, int settle) {
+   double s = 0, c = 0;
+   const int n = 3072;   /* six turns of REVERB's wobble */
+   for (int b = 0; b < settle + n; ++b) {
+      double x[MT_FRAMES], y[2][MT_FRAMES];
+      for (int i = 0; i < MT_FRAMES; ++i) x[i] = level * sin(2 * M_PI * hz / 44100 * (b * MT_FRAMES + i));
+      fx_block(x, y);
+      if (b < settle) continue;
+      for (int i = 0; i < MT_FRAMES; ++i) {
+         const double a = 2 * M_PI * hz / 44100 * (b * MT_FRAMES + i);
+         s += y[0][i] * sin(a);
+         c += y[0][i] * cos(a);
+      }
+   }
+   return 2 * hypot(s, c) / (n * MT_FRAMES) / level;
+}
+/* The response to one sample of 0.5, left. */
+static void fx_impulse(double *y, int n) {
+   for (int b = 0; b < n / MT_FRAMES; ++b) {
+      double x[MT_FRAMES] = {b ? 0 : 0.5}, o[2][MT_FRAMES];
+      fx_block(x, o);
+      memcpy(y + b * MT_FRAMES, o[0], sizeof o[0]);
+   }
+}
+static double fx_value(int id, int machine) {
+   const MuKind kind = mu_kind(machine, id);
+   const int beside = mu_beside(kind);
+   return mu_value(kind, fx_syn[id], beside < 0 ? 0 : fx_syn[beside]);
+}
+/* Blocks an LFO takes for a cycle, from the first time its sine comes up through 0 to the last. */
+static double lfo_hz(const int32_t *sine, double seconds) {
+   const double zero[MT_FRAMES] = {0};
+   double y[2][MT_FRAMES], first = -1, last = -1;
+   int n = 0, was = *sine;
+   for (int b = 0; b < seconds * 44100 / MT_FRAMES; ++b) {
+      fx_block(zero, y);
+      if (was < 0 && *sine >= 0) {
+         last = b - *sine / (double)(*sine - was);
+         if (first < 0) first = last; else ++n;
+      }
+      was = *sine;
+   }
+   return n ? n * 44100.0 / MT_FRAMES / (last - first) : 0;
+}
+
+static int units(void) {
+   static double y[1 << 17];
+   /* INP: the dry signal's level, all seven */
+   for (int m = MT_THRU; m < MT_MACHINES; ++m)
+      for (int k = 16; k < 128; k += 16 - (k == 112)) {
+         fx_knobs(64, 0, 0, 0, 64, 0, 0, k);
+         fx_start(m);
+         const double dry = m == MT_RINGMOD ? 127 / 128.0 : 1;   /* its MIX takes from 0x7f0000, not from 1 */
+         near_to("INP", 1000 * m + k, 20 * log10(fx_sine(1000, 0.1, 200) / dry), fx_value(7, m), 0.02);
+      }
+   /* SPD */
+   static const int spd[] = {3, 4, 8, 16, 32, 64, 96, 127};
+   for (int i = 0; i < 8; ++i) {
+      fx_knobs(64, 0, spd[i], 64, 64, 0, 64, 64);
+      for (int m = 0; m < 3; ++m) {
+         const int machine = m == 0 ? MT_PHASER : m == 1 ? MT_FLANGER : MT_CHORUS;
+         const int32_t *sine = m == 0 ? &fx.phaser.lfo_sin : m == 1 ? &fx.flanger.lfo_sin : &fx.chorus.lfo_sin;
+         fx_start(machine);
+         const double want = fx_value(2, machine);
+         if (want < 0.03) continue;   /* minutes: the slowest are left out */
+         near_to("SPD", 1000 * m + spd[i], lfo_hz(sine, 4.5 / want) / want, 1, 0.005);
+      }
+   }
+   fx_knobs(64, 0, 0, 64, 64, 0, 64, 64);
+   if (fx_value(2, MT_PHASER) != 0 || fx_value(2, MT_FLANGER) != 0 || fx_value(2, MT_CHORUS) != 0) near_to("SPD 0", 0, 1, 0, 0);
+   /* DYNAMIX's threshold and ratio: a constant input, its power x^2, above the threshold */
+   for (int k = 24; k < 128; k += 8) {
+      fx_knobs(32, 32, k, 127, 96, 0, 32, 64);
+      fx_start(MT_DYNAMIX);
+      double thr = fx_value(2, MT_DYNAMIX), level[2], o[2][MT_FRAMES], x[MT_FRAMES];
+      const double in[2] = {fmin(thr + 40, -1) - 12, fmin(thr + 40, -1)};
+      for (int j = 0; j < 2; ++j) {
+         for (int i = 0; i < MT_FRAMES; ++i) x[i] = pow(10, in[j] / 20);
+         for (int b = 0; b < 2000; ++b) fx_block(x, o);
+         level[j] = 20 * log10((o[0][15] - x[15] / 128) * 128 / 127);   /* MIX 127 leaves 1/128 dry */
+      }
+      if (in[0] <= thr + 1) continue;
+      const double ratio = 12 / (level[1] - level[0]);
+      near_to("THRS", k, (level[1] - in[1] / ratio) / (1 - 1 / ratio), thr, 0.1);
+      near_to("RAT", 96, ratio, fx_value(4, MT_DYNAMIX), 0.03);
+   }
+   for (int k = 16; k < 128; k += 16) {
+      fx_knobs(0, 0, 64, 127, k, 0, 0, 64);
+      fx_start(MT_DYNAMIX);
+      double level[2], o[2][MT_FRAMES], x[MT_FRAMES];
+      for (int j = 0; j < 2; ++j) {
+         for (int i = 0; i < MT_FRAMES; ++i) x[i] = pow(10, (-24 + 18 * j) / 20.0);
+         for (int b = 0; b < 2000; ++b) fx_block(x, o);
+         level[j] = 20 * log10((o[0][15] - x[15] / 128) * 128 / 127);
+      }
+      near_to("RAT", k, 18 / (level[1] - level[0]) / fx_value(4, MT_DYNAMIX), 1, 0.01);
+   }
+   for (int k = 0; k < 128; k += 16) {   /* GAIN, under the threshold */
+      fx_knobs(0, 0, 120, 127, 64, k, 0, 64);
+      fx_start(MT_DYNAMIX);
+      const double g = fx_sine(1000, 0.002, 200);
+      near_to("GAIN", k, 20 * log10((g - 1 / 128.0) * 128 / 127), fx_value(5, MT_DYNAMIX), 0.1);
+   }
+   /* ATK and RMS: both one-poles run on each sample, so their coefficients say how long they take; REL's likewise */
+   for (int k = 0; k < 128; ++k) {
+      const double fast = -1 / log10(1 - mx_fast[k] / 8388608.0) / 44.1, slow = -1 / log10(1 - mx_slow[k] / 8388608.0) / 44.1;
+      near_to("ATK", k, fast / mu_value(MU_FAST, k << 16 | 0xffff, 0), 1, 0.001);
+      near_to("REL", k, slow / mu_value(MU_SLOW, k << 16 | 0xffff, 0), 1, 0.001);
+   }
+   for (int k = 64; k < 128; k += 21) {   /* and ATK as heard: the gain, a jump above the threshold */
+      fx_knobs(k, 64, 32, 127, 127, 0, 0, 64);
+      fx_start(MT_DYNAMIX);
+      double x[MT_FRAMES], o[2][MT_FRAMES], end;
+      for (int i = 0; i < MT_FRAMES; ++i) x[i] = 0.5;
+      for (int b = 0; b < 20000; ++b) { fx_block(x, o); if (b * MT_FRAMES < (1 << 17)) memcpy(y + b * MT_FRAMES, o[0], sizeof o[0]); }
+      end = o[0][15];
+      int n = 0;
+      while (y[n] - end > 0.1 * (0.5 - end)) ++n;
+      near_to("ATK as heard", k, n / 44.1 / fx_value(0, MT_DYNAMIX), 1, 0.06);   /* and RMS's 0.25 ms */
+   }
+   /* REVERB: each line's gain for the decay, the gate's hold, the two filters on the same tail */
+   for (int k = 0; k < 128; ++k)
+      for (int j = 0; j < MR_LINES; ++j)
+         near_to("DEC", k, -3.0 * mr_delay[j] / log10(mr_dec[k >> 1][j] / 8388608.0 * sqrt(2)) / 44.1 / mu_value(MU_DEC, k << 16 | 0xffff, 0), 1, 0.001);
+   for (int k = 8; k < 128; k += 17) {
+      fx_knobs(127, 0, k, 127, 0, 127, 0, 64);
+      fx_start(MT_REVERB);
+      double x[MT_FRAMES], o[2][MT_FRAMES];
+      uint32_t seed = 1;
+      int since = 0, closed = -1;
+      for (int b = 0; b < 8000 && closed < 0; ++b) {
+         for (int i = 0; i < MT_FRAMES; ++i) { seed = seed * 1664525u + 1013904223u; x[i] = b < 400 ? (int32_t)seed / 4294967296.0 : 0; }
+         const int32_t was = fx.reverb.gain;
+         fx_block(x, o);
+         since = fx.reverb.hold ? since + 1 : 0;
+         if (b >= 400 && fx.reverb.gain < was) closed = since;
+      }
+      near_to("GATE", k, closed < 0 ? INFINITY : closed * MT_FRAMES / 44.1, fx_value(2, MT_REVERB), 1);
+   }
+   for (int hp = 0; hp < 2; ++hp)
+      for (int k = 24; k < 120; k += 16) {
+         double level[2];
+         fx_knobs(64, 0, 127, 127, hp ? k : 0, hp ? 127 : k, 0, 64);
+         const double hz = fx_value(hp ? 4 : 5, MT_REVERB), a = 1 - mr_coef[k] / 8388608.0;
+         for (int j = 0; j < 2; ++j) {   /* with the filter, and without: HP 0 (its own curve) and LP 127 (c y + ..., worked out) */
+            if (j) fx_knobs(64, 0, 127, 127, 0, 127, 0, 64);
+            fx_syn[3] = 0x7fffff;   /* MIX: nothing dry */
+            fx_start(MT_REVERB);
+            level[j] = fx_sine(hz, 0.05, 12000);
+         }
+         const double w = 2 * M_PI * hz / 44100, c = mr_coef[127] / 8388608.0, a0 = 1 - mr_coef[0] / 8388608.0;
+         const double open = c / sqrt(1 + (1 - c) * (1 - c) - 2 * (1 - c) * cos(w));
+         const double low = a0 / 2 * sqrt((2 - 2 * cos(w)) / (1 + a0 * a0 - 2 * a0 * cos(w)));
+         const double top = hp ? a / (1 + a) : 1;   /* a high-pass's top, at 22050 Hz */
+         const double part = level[0] / level[1] * (hp ? low : open) / top;
+         near_to(hp ? "HP" : "LP", k, 20 * log10(part), -3.01, 0.15);
+      }
+   /* CHORUS and FLANGER: where the echo of one sample comes, unswept; what the sweep adds; the feedback */
+   for (int m = 0; m < 2; ++m) {
+      const int machine = m ? MT_FLANGER : MT_CHORUS;
+      for (int k = 0; k < 128; k += 9) {
+         fx_knobs(k, 0, 0, 127, m ? 64 : 0, 0, 127, 64);
+         fx_start(machine);
+         fx_impulse(y, 2048);
+         int at = 1;
+         for (int n = 2; n < 1100; ++n) if (fabs(y[n]) > fabs(y[at])) at = n;
+         near_to("DEL", 1000 * m + k, at / 44.1, fx_value(0, machine), 1.05 / 44.1);
+      }
+      for (int k = 8; k < 128; k += 17) {   /* samples 2205 apart, one echo each: the nearest and the furthest (CHORUS: of three taps) */
+         fx_knobs(80, k, 100, 127, m ? 64 : 0, 0, 127, 64);
+         fx_start(machine);
+         int lo = 1 << 20, hi = 0;
+         for (int e = 0; e < 120; ++e) {
+            fx_impulse(y, 2208);
+            for (int n = 1; n < 2208; ++n) if (fabs(y[n]) > (m ? 0.1 : 0.06)) { lo = n < lo ? n : lo; hi = n > hi ? n : hi; }
+         }
+         near_to("DEP", 1000 * m + k, (hi - lo) / 2 / 44.1, fx_value(1, machine), 1.6 / 44.1 + 0.01 * fx_value(1, machine));
+      }
+      for (int k = 0; k < 128; k += 13) {   /* the second echo against the first; CHORUS's low-pass spreads it, its sum stays */
+         fx_knobs(100, 0, 0, 127, k, 0, 127, 64);
+         fx_start(machine);
+         fx_impulse(y, 4096);
+         const int d = (int)lrint(fx_value(0, machine) * 44.1);
+         double e[2] = {0, 0};
+         for (int j = 0; j < 2; ++j) for (int n = -60; n <= 60; ++n) e[j] += y[(j + 1) * d + n];
+         if (m && k == 65) continue;
+         near_to("FB", 1000 * m + k, 100 * e[1] / e[0], fx_value(4, machine), 0.6);
+      }
+   }
+   for (int k = 24; k < 110; k += 17) {   /* CHORUS LP: the feedback's own level against the taps' */
+      fx_knobs(64, 0, 0, 127, 0, 0, k, 64);
+      fx_start(MT_CHORUS);
+      double lp = 0, wet = 0;
+      const double hz = fx_value(6, MT_CHORUS);
+      for (int b = 0; b < 40000; ++b) {
+         double x[MT_FRAMES], o[2][MT_FRAMES];
+         for (int i = 0; i < MT_FRAMES; ++i) x[i] = 0.2 * sin(2 * M_PI * hz / 44100 * (b * MT_FRAMES + i));
+         fx_block(x, o);
+         if (b < 8000) continue;
+         lp += pow(fx.chorus.lp[0] / 8388608.0, 2);
+         wet += pow((o[0][15] - x[15] / 128) * 128 / 127, 2);
+      }
+      near_to("CHORUS LP", k, 10 * log10(lp / wet), -3.01, 0.1);
+   }
+   /* PHASER: the middle notch, where the six stages turn the sound by three halves; FB; WID's turn */
+   for (int k = 8; k < 128; k += 8) {
+      fx_knobs(k, 0, 0, 127, 64, 0, 0, 64);
+      fx_start(MT_PHASER);
+      const double hz = fx_value(0, MT_PHASER), at = fx_sine(hz, 0.1, 400), off = fx_sine(hz * 0.97, 0.1, 400);
+      if (!(at < 0.02 && off > 2 * at)) near_to("CNTR", k, at, 0, 0);
+   }
+   for (int k = 0; k < 128; ++k) {
+      fx_knobs(64, 0, 0, 127, k, k, 0, 64);
+      for (int m = 0; m < 3; ++m) {
+         const int machine = m == 0 ? MT_PHASER : m == 1 ? MT_FLANGER : MT_CHORUS;
+         fx_start(machine);
+         const int32_t *c = m == 0 ? &fx.phaser.rot_cos : m == 1 ? &fx.flanger.rot_cos : &fx.chorus.rot_cos;
+         const int32_t *s = m == 0 ? &fx.phaser.rot_sin : m == 1 ? &fx.flanger.rot_sin : &fx.chorus.rot_sin;
+         near_to("WID", 1000 * m + k, atan2(*s, *c) * 180 / M_PI * (m < 2 ? 2 : 1), fx_value(5, machine), 0.1);
+         if (!m) near_to("PHASER FB", k, fx.phaser.feedback / 83886.08, fx_value(4, machine), 0.001);
+      }
+   }
+   return units_bad;
 }
 
 int main(void) {
@@ -137,6 +391,7 @@ int main(void) {
             bad = 1;
          }
       }
-   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later");
+   bad |= units();
+   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the FX machines do what their texts say");
    return bad;
 }

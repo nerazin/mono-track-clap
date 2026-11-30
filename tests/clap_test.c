@@ -16,6 +16,8 @@
  *  - SPD's text has the LFO's cycle beside the number, by MULT and the host's tempo and bar, and the host
  *    is told when it changes; a typed cycle picks the SPD for the MULT there is
  *  - DTIM's has the echo's distance, of DTIM rounded as the delay does; a typed one picks the nearest DTIM
+ *  - the FX machines' knobs have what they do in Hz, ms, dB and so on (test_core measures that it is true); such a
+ *    text typed picks the nearest value; the host hears of DEP's when DEL moves; the setting hides them all
  *  - state round trip, rejected bad states, parameter text round trip, states of
  *    0.1.0, 0.2.0 and 0.4 (16 steps), 0.5 and 0.6 to 0.8.3 (no editor size)
  *  - the editor's size in the state: kept, fitted, and left out of presets
@@ -33,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 #define NPARAM 78
@@ -238,6 +241,11 @@ static float base_l[N], base_r[N], l[N], r[N];
 
 int main(int argc, char **argv) {
    CHECK(argc > 1, "usage");
+   char home[1024], settings[1200], folder[1200];   /* the editor's settings are the test's own */
+   snprintf(home, sizeof home, "%s/mt_clap_test.XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+   CHECK(mkdtemp(home) && !setenv("HOME", home, 1), "the test's HOME");
+   snprintf(folder, sizeof folder, "mkdir -p '%s/Library/Application Support'", home);
+   snprintf(settings, sizeof settings, "%s/Library/Application Support/Mono Track.settings", home);
    char path[1024];
    const char *dot = strrchr(argv[1], '/');
    snprintf(path, sizeof path, "%s/Contents/MacOS/Mono Track", argv[1]);
@@ -513,6 +521,201 @@ int main(int argc, char **argv) {
          c->stop_processing(c);
          c->deactivate(c);
          c->destroy(c);
+      }
+      /* the FX machines' knobs in real units: 0, 32, 64, 96 and 127 */
+      {
+#define M "\xe2\x88\x92"
+#define PM "\xc2\xb1"
+#define DEG "\xc2\xb0"
+         static const struct { int machine, id; const char *text[5]; } unit[] = {
+            {9, 0, {"400 ms", "718 ms", "1.29 s", "2.31 s", "4.00 s"}},
+            {9, 2, {"0 ms", "92.9 ms", "372 ms", "836 ms", "off"}},
+            {9, 4, {"15.5 Hz", "104 Hz", "693 Hz", "4.25 kHz", "9.76 kHz"}},
+            {9, 5, {"15.5 Hz", "104 Hz", "695 Hz", "4.70 kHz", "open"}},
+            {10, 0, {"0.36 ms", "5.99 ms", "11.6 ms", "17.2 ms", "22.7 ms"}},
+            {10, 1, {PM "0 ms", PM "2.81 ms", PM "5.62 ms", PM "8.44 ms", PM "11.2 ms"}},   /* DEL is 64 */
+            {10, 2, {"stopped", "0.12 Hz", "0.50 Hz", "1.12 Hz", "1.97 Hz"}},
+            {10, 4, {M "0.8%", M "25.8%", M "50.8%", M "75.8%", M "100%"}},
+            {10, 5, {"0" DEG, "22" DEG, "45" DEG, "68" DEG, "89" DEG}},
+            {10, 6, {"15.5 Hz", "104 Hz", "695 Hz", "4.70 kHz", "open"}},
+            {11, 0, {"0.25 ms", "0.94 ms", "3.54 ms", "13.3 ms", "48.0 ms"}},
+            {11, 1, {"2.5 ms rise", "7.0 ms rise", "19 ms rise", "54 ms rise", "145 ms rise"}},
+            {11, 2, {M "75.3 dB", M "57.2 dB", M "39.1 dB", M "21.1 dB", M "3.6 dB"}},
+            {11, 4, {"1.00:1", "1.33:1", "1.99:1", "3.95:1", "85.6:1"}},
+            {11, 5, {"0.0 dB", "+24.6 dB", "+36.2 dB", "+43.2 dB", "+48.0 dB"}},
+            {11, 6, {"0.25 ms", "0.94 ms", "3.54 ms", "13.3 ms", "48.0 ms"}},
+            {13, 0, {"0 Hz", "4.52 kHz", "11.0 kHz", "17.5 kHz", "21.9 kHz"}},
+            {13, 2, {"stopped", "2.00 Hz", "8.00 Hz", "18.0 Hz", "31.5 Hz"}},
+            {13, 4, {M "100%", M "50.0%", "0.0%", "+50.0%", "+98.4%"}},
+            {13, 5, {"0" DEG, "45" DEG, "90" DEG, "135" DEG, "179" DEG}},
+            {14, 0, {"0.05 ms", "5.85 ms", "11.6 ms", "17.4 ms", "23.0 ms"}},
+            {14, 1, {PM "0 ms", PM "2.90 ms", PM "5.80 ms", PM "8.71 ms", PM "11.5 ms"}},
+            {14, 2, {"stopped", "2.00 Hz", "8.00 Hz", "18.0 Hz", "31.5 Hz"}},
+            {14, 4, {M "99.0%", M "50.3%", "0.0%", "+50.3%", "+99.0%"}},
+            {14, 5, {"0" DEG, "45" DEG, "90" DEG, "135" DEG, "179" DEG}},
+         };
+         static const char *const inp[5] = {M "\xe2\x88\x9e dB", M "12.0 dB", "0.0 dB", "+7.0 dB", "+11.9 dB"};
+         static const double at[5] = {0, 32, 64, 96, 127};
+         static const unsigned bipolar[7] = {0, 0, 0x80, 0x80, 0x80, 0x91, 0x90};   /* as the unit writes them */
+         bool has[7][8] = {{false}};
+         const int units = sizeof unit / sizeof unit[0];
+         for (int i = 0; i < units + 7; ++i) {
+            const int m = i < units ? unit[i].machine : FX0 + i - units, id = i < units ? unit[i].id : 7;
+            const clap_plugin_t *e = create(m);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            has[m - FX0][id] = true;
+            for (int k = 0; k < 5; ++k) {
+               char want[64], back[CLAP_NAME_SIZE];
+               double v = -1;
+               const char *text = i < units ? unit[i].text[k] : inp[k];
+               const double n = at[k] - (bipolar[m - FX0] >> id & 1 ? 64 : 0);
+               snprintf(want, sizeof want, bipolar[m - FX0] >> id & 1 && n ? "%+.1f (%s)" : "%.1f (%s)", n, text);
+               CHECK(pe->value_to_text(e, id, at[k], t, sizeof t) && !strcmp(t, want), "machine %d knob %d at %g: '%s', not '%s'", m, id, at[k], t, want);
+               CHECK(pe->text_to_value(e, id, text, &v) && pe->value_to_text(e, id, v, back, sizeof back) && strstr(back, text), "machine %d knob %d typed '%s': %g, '%s'", m, id, text, v, back);
+            }
+            e->destroy(e);
+         }
+         for (int m = 0; m < 15; ++m) {   /* no other SYN, AMP, FILT, EFX knob has one but DTIM */
+            const clap_plugin_t *e = create(m);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            for (int id = 0; id < LFO; ++id) {
+               CHECK(pe->value_to_text(e, id, 20, t, sizeof t), "text");
+               const bool ens = m == 4 && id < 3;
+               for (int k = 0; k <= 1270 && m >= FX0 && id < 8; ++k) {   /* three digits, also where they round up */
+                  static const char *const four[] = {"(10.00 ", "(100.0 m", "(100.0 H", "(1000 m", "(1000 H", "(10.00:"};
+                  char u[CLAP_NAME_SIZE];
+                  CHECK(pe->value_to_text(e, id, k / 10.0, u, sizeof u), "text");
+                  char *pm = strstr(u, PM);
+                  if (pm) memmove(pm, pm + 2, strlen(pm + 2) + 1);
+                  for (int n = 0; n < 6; ++n) CHECK(!strstr(u, four[n]), "machine %d knob %d: '%s'", m, id, u);
+               }
+               CHECK(ens || !strchr(t, '(') == !(id == DTIM || (m >= FX0 && id < 8 && has[m - FX0][id])), "machine %d knob %d: '%s'", m, id, t);
+            }
+            e->destroy(e);
+         }
+         static const struct { int machine, id; double v; const char *text; } between[] = {   /* slow rates as periods; whole steps; tenths */
+            {13, 2, 1, "1.0 (598 s)"}, {13, 2, 4, "4.0 (32.3 s)"}, {13, 2, 7.2, "7.2 (0.10 Hz)"}, {13, 2, 7, "7.0 (10.5 s)"}, {10, 2, 2, "2.0 (stopped)"}, {10, 2, 3, "3.0 (1195 s)"},
+            {13, 2, 50.6, "50.6 (5.00 Hz)"}, {13, 2, 50.649, "50.6 (5.00 Hz)"}, {13, 2, -3, "0.0 (stopped)"}, {13, 2, 200, "127.0 (31.5 Hz)"},
+            {11, 0, 64.9, "64.9 (3.54 ms)"}, {11, 0, 64.94, "64.9 (3.54 ms)"}, {11, 0, 64.96, "64.9 (3.54 ms)"}, {11, 0, 64.99999, "64.9 (3.54 ms)"}, {11, 0, 64.999999, "65.0 (3.68 ms)"}, {11, 0, 65, "65.0 (3.68 ms)"},
+            {9, 4, 64.96, "64.9 (693 Hz)"}, {9, 5, 64.96, "64.9 (695 Hz)"}, {10, 6, 64.96, "64.9 (695 Hz)"}, {11, 1, 64.96, "64.9 (19 ms rise)"}, {11, 6, 64.96, "64.9 (3.54 ms)"},
+            {9, 5, 116, "116.0 (21.6 kHz)"}, {9, 5, 117, "117.0 (open)"}, {9, 0, 65, "65.0 (1.29 s)"}, {9, 0, 65.96, "65.9 (1.29 s)"}, {9, 0, 66, "66.0 (1.34 s)"}, {9, 2, 126.4, "126.4 (1.45 s)"}, {9, 2, 126.5, "126.5 (off)"},
+            {13, 0, 64.02, "0.0 (11.0 kHz)"}, {13, 0, 63.9, "-0.1 (11.0 kHz)"}, {8, 7, 0.1, "0.1 (" M "112.2 dB)"}, {14, 0, 0.1, "0.1 (0.07 ms)"},
+         };
+         for (unsigned i = 0; i < sizeof between / sizeof between[0]; ++i) {
+            const clap_plugin_t *e = create(between[i].machine);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            CHECK(pe->value_to_text(e, between[i].id, between[i].v, t, sizeof t) && !strcmp(t, between[i].text), "machine %d knob %d at %g: '%s', not '%s'", between[i].machine, between[i].id, between[i].v, t, between[i].text);
+            e->destroy(e);
+         }
+         static const struct { int machine, id; const char *typed; double v; } typed[] = {   /* -1: refused */
+            {13, 2, "8 Hz", 64}, {13, 2, "8hz", 64}, {13, 2, " 8 HZ ", 64}, {13, 2, "125 ms", 64}, {13, 2, "0.5 s", 32}, {13, 2, "5 Hz", 50.6}, {13, 2, "31.5 Hz", 127}, {13, 2, "32 Hz", 127}, {13, 2, "33 Hz", -1},
+            {13, 2, "0.002 kHz", 32}, {13, 2, "stopped", 0}, {13, 2, "Stopped", 0}, {13, 2, "8", 8}, {13, 2, "8 (", 8}, {13, 2, "8 x", -1}, {13, 2, "8 dB", -1}, {13, 2, "-8 Hz", -1}, {13, 2, "0 s", -1}, {13, 2, "nan Hz", -1}, {13, 2, "inf Hz", -1},
+            {10, 2, "8 Hz", -1}, {10, 2, "0.5 Hz", 64}, {10, 2, "2 s", 64},
+            {13, 0, "11 kHz", 64}, {13, 0, "4.5k", 31.9}, {13, 0, "4500 Hz", 31.9}, {13, 0, "0", 64}, {13, 0, "-64", 0}, {13, 0, "+10", 74}, {13, 0, "25 kHz", -1},
+            {13, 4, "50%", 96}, {13, 4, "-50 %", 32}, {13, 4, M "50.0%", 32}, {13, 4, "50", 114}, {13, 4, "120%", -1}, {10, 4, "-50%", 63}, {10, 4, "50%", -1}, {14, 4, "0%", 64},
+            {13, 5, "90" DEG, 64}, {13, 5, "90 deg", 64}, {13, 5, "90", 90}, {10, 5, "45 deg", 64}, {13, 5, "200 deg", -1},
+            {11, 2, "-20 dB", 97.9}, {11, 2, "-20db", 97.9}, {11, 2, M "39.1 dB", 64}, {11, 2, "-20", 0}, {11, 2, "0 dB", -1}, {11, 2, "-100 dB", -1},
+            {11, 4, "2:1", 64.3}, {11, 4, "4:1", 96.4}, {11, 4, "85:1", 127}, {11, 4, "100:1", -1}, {11, 4, "0.5:1", -1}, {11, 4, "2:2", -1}, {11, 4, "2", 2},
+            {11, 0, "3.5 ms", 64}, {11, 0, "13 ms", 95}, {11, 0, "0.01 s", 89}, {11, 0, "60 ms", -1}, {11, 1, "19 ms", 63}, {11, 1, "19 ms rise", 63}, {11, 5, "24.6 dB", 32}, {11, 5, "+24.6 dB", 32}, {11, 5, "49 dB", 127}, {11, 5, "60 dB", -1},
+            {9, 0, "1.29 s", 64}, {9, 0, "1290 ms", 64}, {9, 0, "0.4 s", 0}, {9, 0, "10 s", -1}, {9, 2, "off", 127}, {9, 2, "372 ms", 64}, {9, 2, "3 s", -1}, {9, 5, "open", 127}, {9, 5, "695 Hz", 64}, {9, 5, "1k", 70}, {9, 5, "30 kHz", -1}, {9, 4, "open", -1}, {9, 5, "1 ms", -1}, {9, 4, "1 s", -1}, {13, 0, "1 ms", -1},
+            {9, 7, "0 dB", 64}, {9, 7, "6 dB", 90.4}, {9, 7, M "\xe2\x88\x9e dB", 0}, {9, 7, "-inf dB", -1}, {9, 7, "12 dB", 127}, {9, 7, "20 dB", -1}, {9, 6, "0 dB", 0}, {9, 3, "64", 64},
+            {14, 0, "11.6 ms", 64}, {14, 1, "5.8 ms", 64}, {14, 1, PM "5.8 ms", 64}, {14, 1, "12 ms", -1}, {14, 1, "", -1}, {14, 1, "slow", -1}, {14, 0, "00000000000000000000000000000000000000000000000000000001 ms", -1},
+         };
+         for (unsigned i = 0; i < sizeof typed / sizeof typed[0]; ++i) {
+            const clap_plugin_t *e = create(typed[i].machine);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            double v = -1;
+            const bool ok = pe->text_to_value(e, typed[i].id, typed[i].typed, &v);
+            CHECK(ok ? fabs(v - typed[i].v) < 1e-9 && !signbit(v) : typed[i].v == -1, "machine %d knob %d typed '%s': %g, not %g", typed[i].machine, typed[i].id, typed[i].typed, ok ? v : -1, typed[i].v);
+            e->destroy(e);
+         }
+         /* DEP's text is of DEL: it follows, and the host hears of it, no more than a few times a second */
+         for (int m = 10; m <= 14; m += 4) {
+            const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, (uint32_t)m)->id);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            double v;
+            CHECK(e->init(e) && e->activate(e, 48000, 1, 64) && e->start_processing(e), "start");
+            at_tempo(e, 120, 4, 4);
+            CHECK(at_tempo(e, 120, 4, 4) == 0, "settled");
+            set_params(e, (Set[]){{0, 127}}, 1);
+            CHECK(pe->value_to_text(e, 1, 64, t, sizeof t) && !strcmp(t, m == 10 ? "64.0 (" PM "11.2 ms)" : "64.0 (" PM "11.5 ms)"), "DEP with DEL 127: %s", t);
+            CHECK(pe->text_to_value(e, 1, "5 ms", &v) && fabs(v - (m == 10 ? 28.7 : 27.8)) < 0.11, "DEP typed with DEL 127: %g", v);
+            CHECK(at_tempo(e, 120, 4, 4) == 1, "DEL moved");
+            int asked = 0;
+            for (int i = 0; i < 750; ++i) {   /* a second of automation */
+               set_params(e, (Set[]){{0, i % 127}}, 1);
+               asked += at_tempo(e, 120, 4, 4);
+            }
+            CHECK(asked >= 4 && asked <= 6, "asked %d times in a second", asked);
+            for (int i = 0; i < 200; ++i) at_tempo(e, 120, 4, 4);   /* the last one is not lost, */
+            set_params(e, (Set[]){{0, 50}}, 1);
+            CHECK(at_tempo(e, 120, 4, 4) == 1, "DEL moved later");
+            set_params(e, (Set[]){{0, 49}}, 1);
+            asked = 0;
+            for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
+            CHECK(asked == 1, "the move after it: %d", asked);
+            set_params(e, (Set[]){{0, 49}, {1, 3}, {2, 9}, {7, 20}, {AMP, 2}, {FILT, 2}}, 6);   /* and nothing else is one */
+            asked = 0;
+            for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
+            CHECK(!asked, "asked %d times for nothing", asked);
+            e->stop_processing(e);
+            e->deactivate(e);
+            e->destroy(e);
+         }
+         {
+            const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 13)->id);   /* PHASER: CNTR is no DEL */
+            CHECK(e->init(e) && e->activate(e, 48000, 1, 64) && e->start_processing(e), "start");
+            at_tempo(e, 120, 4, 4);
+            set_params(e, (Set[]){{0, 3}}, 1);
+            CHECK(at_tempo(e, 120, 4, 4) == 0, "PHASER has no text of another knob's");
+            e->stop_processing(e);
+            e->deactivate(e);
+            e->destroy(e);
+         }
+         /* the setting: read by a new instance, and the others' hosts hear of it, each once */
+         for (int pass = 0; pass < 2; ++pass) {
+            const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 13)->id);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            const clap_plugin_t *g = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 14)->id);
+            CHECK(e->init(e) && g->init(g), "init");
+            CHECK(!system(folder), "folder");
+            FILE *f = fopen(settings, "w");
+            CHECK(f && fputs(pass ? "hide_precise 0\n" : "editor_width 1368\nhide_precise 1\n", f) >= 0 && !fclose(f), "settings");
+            const clap_plugin_t *q = NULL;
+            CHECK(pe->value_to_text(e, 2, 64, t, sizeof t) && !strcmp(t, pass ? "64.0" : "64.0 (8.00 Hz)"), "before: %s", t);
+            callbacks = text_rescans = value_rescans = 0;
+            q = create(4);
+            CHECK(text_rescans == 2 && !value_rescans, "%d text rescans, %d of values", text_rescans, value_rescans);
+            const clap_plugin_params_t *pq = q->get_extension(q, CLAP_EXT_PARAMS);
+            CHECK(pe->value_to_text(e, 2, 64, t, sizeof t) && !strcmp(t, pass ? "64.0 (8.00 Hz)" : "64.0"), "SPD: %s", t);
+            CHECK(pe->value_to_text(e, 4, 64, t, sizeof t) && !strcmp(t, pass ? "0.0 (0.0%)" : "0.0"), "FB: %s", t);
+            CHECK(pe->value_to_text(e, 7, 64.96, t, sizeof t) && !strcmp(t, pass ? "+1.0 (+0.3 dB)" : "+1.0"), "INP: %s", t);
+            CHECK(pe->value_to_text(e, LFO + 5, 64, t, sizeof t) && !strcmp(t, pass ? "64 (2 bars)" : "64"), "LFO SPD: %s", t);
+            CHECK(pe->value_to_text(e, DTIM, 63, t, sizeof t) && !strcmp(t, pass ? "63.0 (1/4)" : "63.0"), "DTIM: %s", t);
+            CHECK(pq->value_to_text(q, SYN + 1, 104, t, sizeof t) && !strcmp(t, "+7.02 st (3/2)"), "the unit's own: %s", t);
+            double v = -1;
+            CHECK(pe->text_to_value(e, 2, "8 Hz", &v) && v == 64 && pe->text_to_value(e, DTIM, "1/4", &v) && v == 63 && pe->text_to_value(e, LFO + 5, "2 bars", &v) && v == 64, "typed: %g", v);
+            q->destroy(q);
+            callbacks = text_rescans = 0;
+            q = create(4);   /* nothing new */
+            CHECK(!text_rescans, "a rescan for nothing");
+            g->destroy(g);   /* gone: it is not told */
+            f = fopen(settings, "w");
+            CHECK(f && fputs(pass ? "hide_precise 1\n" : "hide_precise 0\n", f) >= 0 && !fclose(f), "settings");
+            q->destroy(q);
+            q = create(4);
+            CHECK(text_rescans == 1, "%d rescans", text_rescans);
+            f = fopen(settings, "w");
+            CHECK(f && fputs(pass ? "hide_precise 0\n" : "hide_precise 1\n", f) >= 0 && !fclose(f), "settings");
+            q->destroy(q);
+            e->destroy(e);
+            q = create(4);
+            CHECK(text_rescans == 1, "with no other instance: %d", text_rescans);
+            q->destroy(q);
+         }
+         CHECK(!unlink(settings), "unlink");
+         const clap_plugin_t *shown = create(0);
+         shown->destroy(shown);
       }
       /* KIT ASSIGN: a cleared kit's rows, their names, and DEST read on its row's PAGE */
       {
