@@ -87,7 +87,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.11.1", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.12.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -1242,11 +1242,10 @@ static const clap_plugin_params_t params = {params_count, params_info, params_ge
 #define STATE_16(n) (8 + 8 * (n) + 2 + 16 * MT_LOCKS)
 #define STATE_64(n) (8 + 8 * (n) + 10 + MT_STEPS * MT_LOCKS)
 #define STATE_V6 (STATE_64(NPARAM) + 2)
-/* The closest size the editor can have: its own aspect, 0.6x to 2x. */
-static void gui_fit(uint32_t *w, uint32_t *h) {
-   const double x = clamp(fmax(*w, (double)*h * MT_GUI_W / MT_GUI_H), MT_GUI_W * 0.6, MT_GUI_W * 2.0);
-   *w = (uint32_t)lround(x);
-   *h = *w * MT_GUI_H / MT_GUI_W;   /* rounded down, so a fitted size fits: up, a saved width would grow at each reopening */
+/* The editor's size closest to this width: its own aspect, 0.5x to 2x. */
+static void gui_fit(double width, uint32_t *w, uint32_t *h) {
+   *w = (uint32_t)lround(clamp(width, MT_GUI_W * 0.5, MT_GUI_W * 2.0));
+   *h = *w * MT_GUI_H / MT_GUI_W;
 }
 /* A preset holds no editor size: what is loaded from one opens at the default. */
 static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
@@ -1272,8 +1271,8 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
          if (s->ui.pin_steps >> t & 1) pat[10 + t * MT_LOCKS + id] = (uint8_t)s->ui.pin_lock[t][k];
    }
    if (s->gui_w && context != CLAP_STATE_CONTEXT_FOR_PRESET) {
-      uint32_t w = s->gui_w, h = s->gui_h;
-      gui_fit(&w, &h);
+      uint32_t w, h;
+      gui_fit(s->gui_w, &w, &h);
       buf[STATE_V6 - 2] = (uint8_t)w;
       buf[STATE_V6 - 1] = (uint8_t)(w >> 8);
    }
@@ -1325,7 +1324,7 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
    if (!s->gui_opened && context != CLAP_STATE_CONTEXT_FOR_PRESET) {   /* once opened, undo does not move the window */
       s->gui_w = version >= 6 ? buf[STATE_V6 - 2] | (uint32_t)buf[STATE_V6 - 1] << 8 : 0;
       s->gui_h = 0;
-      if (s->gui_w) gui_fit(&s->gui_w, &s->gui_h);
+      if (s->gui_w) gui_fit(s->gui_w, &s->gui_w, &s->gui_h);
    }
    for (int i = 0; i < NPARAM; ++i) set_value(s, i, v[i]);
    atomic_store_explicit(&s->ui.trig, trig, memory_order_relaxed);
@@ -1576,7 +1575,7 @@ static bool gui_create(const clap_plugin_t *p, const char *api, bool floating) {
    Plugin *s = p->plugin_data;
    if (s->gui || !gui_supported(p, api, floating)) return false;
    const uint32_t dflt = mt_gui_default_width();   /* read each time: another process may have changed it */
-   if (!s->gui_w) { s->gui_w = dflt; s->gui_h = 0; gui_fit(&s->gui_w, &s->gui_h); }
+   if (!s->gui_w) gui_fit(dflt, &s->gui_w, &s->gui_h);
    s->gui_opened = true;
    s->gui = mt_gui_create(p, &s->ui);
    if (s->gui) mt_gui_set_size(s->gui, s->gui_w, s->gui_h);
@@ -1595,9 +1594,17 @@ static bool gui_hints(const clap_plugin_t *p, clap_gui_resize_hints_t *r) {
    *r = (clap_gui_resize_hints_t){true, true, true, MT_GUI_W, MT_GUI_H};
    return true;
 }
+/* A dragged edge leads and the other side follows. A dragged corner goes to the place on the window's diagonal nearest to the
+ * pointer, so no direction jumps or is lost. Any other size (a zoom, say) is fitted into. */
 static bool gui_adjust(const clap_plugin_t *p, uint32_t *w, uint32_t *h) {
-   (void)p;
-   gui_fit(w, h);
+   Plugin *s = p->plugin_data;
+   uint32_t fw, fh;
+   gui_fit(*w, &fw, &fh);
+   if (fw == *w && fh == *h) return true;   /* Bitwig asks about each answer again, until one stays as it is */
+   const int moved = s->gui ? mt_gui_dragged(s->gui, *w != s->gui_w, *h != s->gui_h) : 0;
+   const double by_h = ceil((double)*h * MT_GUI_W / MT_GUI_H);   /* the width whose height is h exactly */
+   gui_fit(moved == 1 ? *w : moved == 2 ? by_h :
+           moved == 3 ? ((double)*w * MT_GUI_W + (double)*h * MT_GUI_H) * MT_GUI_W / (MT_GUI_W * MT_GUI_W + MT_GUI_H * MT_GUI_H) : fmin(*w, by_h), w, h);
    return true;
 }
 static bool gui_set_size(const clap_plugin_t *p, uint32_t w, uint32_t h) {
@@ -1608,6 +1615,16 @@ static bool gui_set_size(const clap_plugin_t *p, uint32_t w, uint32_t h) {
    s->gui_h = h;
    mt_gui_set_size(s->gui, w, h);
    if (changed) mt_gui_resized(s->gui);
+   return true;
+}
+bool mt_ui_resize(const clap_plugin_t *p, int percent) {
+   Plugin *s = p->plugin_data;
+   const clap_host_gui_t *hg = s->host->get_extension ? s->host->get_extension(s->host, CLAP_EXT_GUI) : NULL;
+   const uint32_t w0 = s->gui_w, h0 = s->gui_h;
+   uint32_t w, h;
+   gui_fit(MT_GUI_W * percent / 100.0, &w, &h);
+   if (!hg || !hg->request_resize || !hg->request_resize(s->host, w, h)) return false;
+   if (s->gui_w == w0 && s->gui_h == h0) gui_set_size(p, w, h);   /* a host that accepts need not call set_size */
    return true;
 }
 static bool gui_set_parent(const clap_plugin_t *p, const clap_window_t *w) {

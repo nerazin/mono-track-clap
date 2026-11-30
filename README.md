@@ -83,11 +83,18 @@ The top-left corner shows, faintly, the name, the version and the commit the
 build came from, such as `Mono Track 0.8.0 (ff94ab5)`. A `+` after the commit marks a build with
 uncommitted changes.
 
-The window resizes from 0.6x to 2x, keeping its shape, and the project saves each instance's
-size. Beside the version, `SET 125% AS DEFAULT SIZE` appears while the window's size differs from
-the default; click it, and new instances of every machine open at this size. So do projects saved
+The window resizes from 0.5x to 2x, keeping its shape, by any edge or corner: an edge follows the pointer,
+a corner goes as near to it as the shape allows, and the edges that are not dragged stay where they are. With ⌥ it grows and
+shrinks around its centre instead; ⇧ changes nothing, except that a corner goes the shorter of the two ways. Bitwig
+corrects each size it is given around the window's top left corner, so where something else should stay, the plug-in moves
+the window back. A double-click on the title bar makes the window as large as fits the screen; a second one does not undo that.
+
+Beside the version, faint until the pointer is on it, is the window's size: `SIZE 125%`, or `DEFAULT SIZE` where it has that. A click
+opens a menu: 50, 75, 100, 125 and 150% resize this window (those that do not fit its screen are gray), and a window that
+would reach over the screen's edge is moved back onto it. The last line, `Set 125% as Default Size`, makes the present size the
+one at which new instances of every machine open. So do projects saved
 before 0.8.4 and instances whose editor was never opened. The default is kept in
-`~/Library/Application Support/Mono Track.settings`; delete the file to go back to 100%.
+`~/Library/Application Support/Mono Track.settings`; delete the file to go back to 100%. The project saves each instance's size.
 Presets hold no size, where the host says that it is loading one, and undo does not move the window. A project saved by
 0.8.4 does not load in an older version.
 
@@ -565,8 +572,8 @@ machines, every parameter at 2,033 values, DEST under every PAGE; each machine's
 round trip; and the effects: their ports, defaults and latency, that each passes its input
 with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMOD's
 sidechain and POLY. `gui_test` opens the
-editor off-screen and drives it with mouse and key events, typed values included, resizes it, sets the default
-size (in a temporary home folder), presses Esc through the application's event path, and
+editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
+in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path, and
 opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can and checks that a scroll records as a drag does,
 and reads and types the LFO cycles and DTIM's echo. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

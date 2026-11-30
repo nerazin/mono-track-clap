@@ -34,7 +34,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_11_1
+#define MTEditorView MonoTrackEditorView_0_12_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -52,6 +52,7 @@ static const double kScrollPause = 0.25;  /* a wheel idle this long has finished
 static const double kScrollLift = 0.05;   /* fingers lifted this long ago, the scroll does not glide on */
 static const double kScrollSpan = 1000;   /* points of scroll that sweep a whole range (400 before 0.5.1) */
 static const double kPressFlash = 0.15;   /* seconds CPY or PST stays lit after a click */
+static const double kGrab = 16;           /* points from a window's edges: near two of them AppKit drags the corner (macOS 27) */
 static const double kResizePause = 0.5;   /* seconds after which a resize has settled */
 static const double kRedrawPause = 0.1;   /* seconds until a text left out is tried again */
 
@@ -236,6 +237,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (void)closeEditing;
 - (void)takeKeys;
 - (void)resized;
+- (void)holdEdges;
+- (int)draggedWidth:(BOOL)w height:(BOOL)h;
 @end
 
 @implementation MTEditorView {
@@ -253,7 +256,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    int _page;           /* the page the pads show */
    BOOL _pageSel;       /* it is selected, by a right-click: its CPY and PST are shown */
    int _setup;          /* the setup window open: 0 VEL, 1 KEY, -1 none */
-   int _hover;          /* the control whose value is under the mouse, or -1 */
+   int _hover;          /* the control whose value (or the size sign) is under the mouse, or -1 */
+   NSMenu *_menu;       /* the size sign's, while it is open */
    NSTextField *_field; /* a value being typed: for control _fieldCtl, parameter _fieldId, */
    int _fieldCtl, _fieldId;
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
@@ -273,6 +277,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _movedAt[3], _lfoTick;
    double _scrollValue;
    NSTimeInterval _scrollUntil;
+   NSRect _liveFrame, _liveLast;   /* the window's frame when its live resize began or Option changed, and after its last step */
+   int _liveSides, _liveEdges;   /* what the drag moves: 1 the width, 2 the height; 1 the left edge, 2 the top */
+   BOOL _liveSeen, _liveMid, _liveShift;   /* the pointer was where it was grabbed; Option is down; Shift was */
    NSTimeInterval _resizedAt;   /* when the host last resized it, until the size has settled; else 0 */
    NSTimeInterval _redrawAt;    /* when to draw again, after a drawing that left a text out; else 0 */
    int _pin;            /* the LFO whose pin is on its way to a knob, or -1 */
@@ -314,7 +321,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    static const char *const tabs[3] = {"LFO1", "LFO2", "LFO3"};
    for (int l = 0; l < 3; ++l) [self add:C_TAB id:l section:4 rect:NSMakeRect(976 + 76 * l, 16, 76, 28) label:tabs[l]];
 
-   [self add:C_SIZE id:0 section:0 rect:NSMakeRect(176, 0, 150, 14) label:NULL];   /* beside the version */
+   [self add:C_SIZE id:0 section:0 rect:NSMakeRect(176, 0, 72, 14) label:NULL];   /* beside the version */
 
    const CGFloat rx = 1224, rw = 128;
    CGFloat ry = 12;
@@ -689,7 +696,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (i >= 0) [self setNeedsDisplayInRect:NSInsetRect(_c[i].r, -3, -3)];
    _hover = i;
 }
-- (void)hoverAt:(NSEvent *)e { [self setHover:[self valueHit:[self convertPoint:e.locationInWindow fromView:nil]]]; }
+- (void)hoverAt:(NSEvent *)e {
+   const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   const int i = [self hit:pt];
+   [self setHover:i >= 0 && _c[i].kind == C_SIZE ? i : [self valueHit:pt]];
+}
 - (void)mouseMoved:(NSEvent *)e {
    _scrollTouch = NO;   /* no finger scrolls while the pointer moves: no hold is left on if its end never came */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -923,14 +934,59 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    strokeRound(c->r, 5, 1, C(MUTED, 0.8));
    drawText(t, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 15), 11, NSFontWeightSemibold, C(TEXT, 0.85), NSTextAlignmentCenter);
 }
-/* Barely there while the window has the default size; else it offers this size as the default. */
+/* Barely there, until the pointer is on it. A press opens a menu of sizes. */
 static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 - (BOOL)sizeIsDefault { return percent(self.frame.size.width) == percent(defaultWidth); }   /* to the percent: a host may round the size */
 - (void)drawSize:(const Ctl *)c {
    char t[32] = "DEFAULT SIZE";
-   const BOOL same = [self sizeIsDefault];
-   if (!same) snprintf(t, sizeof t, "SET %d%% AS DEFAULT SIZE", percent(self.frame.size.width));
-   drawText(t, NSOffsetRect(c->r, 0, 2), 9, NSFontWeightRegular, C(same ? MUTED : TEXT, same ? 0.3 : 0.85), NSTextAlignmentLeft);
+   const BOOL hot = c - _c == _hover;
+   if (![self sizeIsDefault]) snprintf(t, sizeof t, "SIZE %d%%", percent(self.frame.size.width));
+   drawText(t, NSOffsetRect(c->r, 0, 2), 9, NSFontWeightRegular, C(hot ? TEXT : MUTED, hot ? 0.85 : 0.3), NSTextAlignmentLeft);
+}
+/* The size's menu. A size resizes this window; the last line makes the present one the default. */
+- (void)openSizes:(const Ctl *)c {
+   static const int sizes[5] = {50, 75, 100, 125, 150};
+   MTEditorView *me = self;   /* the host may destroy the editor while the menu is open */
+   [self closeField:2];
+   [self endScroll];
+   _heldKey = 0;   /* a key released while a menu is open never arrives */
+   const int now = percent(self.frame.size.width);
+   const NSSize room = self.window.screen.visibleFrame.size, full = self.window.frame.size, view = self.frame.size;
+   NSMenu *menu = [NSMenu new];
+   menu.autoenablesItems = NO;
+   for (int k = 0; k < 5; ++k) {
+      NSMenuItem *m = [menu addItemWithTitle:[NSString stringWithFormat:@"%d%%", sizes[k]] action:@selector(pickSize:) keyEquivalent:@""];
+      m.target = self;
+      m.tag = sizes[k];
+      m.state = sizes[k] == now ? NSControlStateValueOn : NSControlStateValueOff;
+      m.enabled = !self.window.screen || sizes[k] == now || (MT_GUI_W * sizes[k] / 100 + full.width - view.width <= room.width
+                                                             && MT_GUI_H * sizes[k] / 100 + full.height - view.height <= room.height);
+   }
+   [menu addItem:NSMenuItem.separatorItem];
+   NSMenuItem *d = [menu addItemWithTitle:[NSString stringWithFormat:@"Set %d%% as Default Size", now] action:@selector(setDefaultSize:) keyEquivalent:@""];
+   d.target = self;
+   d.enabled = ![self sizeIsDefault];
+   _menu = menu;
+   [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(c->r), NSMaxY(c->r) + 2) inView:self];
+   me->_menu = nil;
+   [me setHover:-1];   /* the pointer is where the menu was */
+}
+/* A larger window is moved as far as it takes to be on its screen, its title bar first. */
+- (void)pickSize:(NSMenuItem *)m {
+   NSWindow *w = self.window;
+   if (!w) return;
+   if (!mt_ui_resize(_p, (int)m.tag)) { NSBeep(); return; }
+   if (!w.screen) return;
+   const NSRect f = w.frame, v = w.screen.visibleFrame;
+   const NSPoint o = {fmax(fmin(NSMinX(f), NSMaxX(v) - f.size.width), NSMinX(v)), fmin(fmax(NSMinY(f), NSMinY(v)), NSMaxY(v) - f.size.height)};
+   if (!NSEqualPoints(o, f.origin)) [w setFrameOrigin:o];
+}
+- (void)setDefaultSize:(NSMenuItem *)m {
+   (void)m;
+   if (!saveDefaultWidth((uint32_t)lround(self.frame.size.width))) {
+      logLine(@"could not save the default size in ~/Library/" SETTINGS);
+      NSBeep();
+   }
 }
 /* REC is red while armed and flashes while it records, as the unit's LED; ERASE is there only then. */
 - (BOOL)recLit { return [self recording] && !([self playing] & 2); }
@@ -1276,6 +1332,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 
 /* The window is going away: no trig stays held and no gesture stays open. */
 - (void)closeEditing {
+   [_menu cancelTrackingWithoutAnimation];
    [self closeField:2];
    [self endPin:NO];
    _heldMouse = _heldKey = _heldLatch = 0;
@@ -1286,6 +1343,46 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    mt_ui_rec(_p, NO);
    [self sizeSettled];
    self.needsDisplay = YES;
+}
+/* Bitwig (6.1.10) resizes its window as it is dragged, then asks adjust_size and gives the window the answer, its top left
+ * corner staying. Dragged by the left or the top, the window would wander: what is not dragged is put back. */
+- (void)viewWillStartLiveResize {
+   [super viewWillStartLiveResize];
+   const NSRect f = _liveFrame = _liveLast = self.window.frame;
+   const NSPoint m = NSEvent.mouseLocation;
+   const BOOL left = fabs(m.x - NSMinX(f)) <= kGrab, top = fabs(m.y - NSMaxY(f)) <= kGrab;
+   _liveSides = (left || fabs(m.x - NSMaxX(f)) <= kGrab) | (top || fabs(m.y - NSMinY(f)) <= kGrab) << 1;
+   _liveEdges = left | top << 1;
+   _liveSeen = _liveSides != 0;   /* else what moves tells what is dragged */
+   _liveShift = NO;
+}
+- (BOOL)windowDragged { return self.inLiveResize && NSEvent.pressedMouseButtons & 1; }   /* a zoom has no button down */
+- (int)draggedWidth:(BOOL)w height:(BOOL)h {
+   if (![self windowDragged]) return 0;
+   if (_liveSeen) return _liveSides;
+   const NSRect f = self.window.frame;
+   if (!(NSEvent.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagShift)))   /* they move edges that are not dragged */
+      _liveEdges |= (NSMinX(f) != NSMinX(_liveLast)) | (NSMaxY(f) != NSMaxY(_liveLast)) << 1;
+   return _liveSides |= w | h << 1;
+}
+/* With Option AppKit turns the window around the centre it has when Option goes down, so both its axes keep that. With Shift
+ * it also moves the two edges beside a dragged one, which are put back: the window has its shape anyway. */
+- (void)holdEdges {
+   if (![self windowDragged]) return;
+   const NSEventModifierFlags mods = NSEvent.modifierFlags;
+   const BOOL mid = (mods & NSEventModifierFlagOption) != 0, shift = _liveShift |= (mods & NSEventModifierFlagShift) != 0;   /* let go, AppKit starts from its own edges */
+   if (mid != _liveMid) { _liveMid = mid; _liveFrame = _liveLast; }
+   const NSRect s = _liveFrame, f = self.window.frame;
+   NSPoint o = f.origin;
+   if (mid) o = NSMakePoint(round(NSMidX(s) - f.size.width / 2), round(NSMidY(s) - f.size.height / 2));
+   else if (_liveSeen || !shift) {
+      if (_liveEdges & 1) o.x = NSMaxX(s) - f.size.width;
+      else if (shift) o.x = NSMinX(s);
+      if (_liveEdges & 2) o.y = NSMinY(s);
+      else if (shift) o.y = NSMaxY(s) - f.size.height;
+   }
+   if (!NSEqualPoints(o, f.origin)) [self.window setFrameOrigin:o];
+   _liveLast = self.window.frame;
 }
 /* A resize is many sizes: the host is told once it has paused, or when the editor closes. */
 - (void)resized { _resizedAt = CACurrentMediaTime(); }
@@ -1532,6 +1629,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];
    else if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
    else if (i >= 0 && _c[i].kind == C_PAGE && _dragCtl < 0) [self selectPage:_c[i].id];
+   else if (i >= 0 && _c[i].kind == C_SIZE && _dragCtl < 0) [self openSizes:&_c[i]];
 }
 - (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -1585,12 +1683,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (![self armed]) break;
       atomic_store_explicit(&_ui->erase, YES, memory_order_relaxed);   /* until mouseUp, or REC is off */
       break;
-   case C_SIZE:
-      if (![self sizeIsDefault] && !saveDefaultWidth((uint32_t)lround(self.frame.size.width))) {
-         logLine(@"could not save the default size in ~/Library/" SETTINGS);
-         NSBeep();
-      }
-      break;
+   case C_SIZE: [self openSizes:c]; return;   /* the editor may be gone */
    case C_SWITCH: mt_ui_set(_p, c->id, [self base:c->id] >= 0.5 ? 0 : 1); break;
    case C_COPY: case C_PASTE:
       _edited |= 1u << c->id;        /* so releasing the key does not count as a tap */
@@ -1801,7 +1894,9 @@ void mt_gui_set_size(void *gui, uint32_t w, uint32_t h) {
    [v setFrameSize:NSMakeSize(w, h)];
    [v setBoundsSize:NSMakeSize(MT_GUI_W, MT_GUI_H)];   /* everything is laid out in these units */
    v.needsDisplay = YES;
+   [v holdEdges];
 }
+int mt_gui_dragged(void *gui, bool w, bool h) { return [(__bridge MTEditorView *)gui draggedWidth:w height:h]; }
 void mt_gui_resized(void *gui) { [(__bridge MTEditorView *)gui resized]; }
 void mt_gui_loaded(void *gui) { [(__bridge MTEditorView *)gui loaded]; }
 void mt_gui_show(void *gui) {

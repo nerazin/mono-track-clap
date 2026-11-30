@@ -65,6 +65,7 @@ void mt_ui_change_end(const clap_plugin_t *p);
 void mt_ui_rec(const clap_plugin_t *p, bool on);   /* off ends the pass: one undo step */
 void mt_ui_rec_turn(const clap_plugin_t *p, int id, double value);   /* sounds, and locks the nearest step */
 void mt_ui_rec_hold(const clap_plugin_t *p, int id, double value);   /* locks every step the playhead comes to, until id -1 */
+bool mt_ui_resize(const clap_plugin_t *p, int percent);   /* asks the host for the editor at this size; false if it won't */
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
 bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
 bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */
@@ -85,6 +86,7 @@ void *mt_gui_create(const clap_plugin_t *p, MtUi *ui);
 void mt_gui_destroy(void *gui);
 void mt_gui_set_parent(void *gui, void *ns_view);
 void mt_gui_set_size(void *gui, uint32_t w, uint32_t h);
+int mt_gui_dragged(void *gui, bool w, bool h);   /* adjust_size asks with another width, height: the sides that this drag of the window has moved (1 width, 2 height); 0: no drag */
 void mt_gui_resized(void *gui);   /* the host gave it a new size */
 void mt_gui_loaded(void *gui);   /* a state was loaded under it */
 void mt_gui_show(void *gui);

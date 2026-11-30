@@ -34,8 +34,15 @@
  *  - an FX machine's editor (PHASER): its unused knob takes no typing, its INP
  *    reads 0.0 at 64 and takes a typed -6
  *  - the size: saved in the state but not in a preset, not moved by a load once the editor was
- *    opened, marked dirty once when a resize has paused and never by opening; SET AS DEFAULT SIZE
- *    makes new instances and old states open at it, and a bad settings file is the design size
+ *    opened, marked dirty once when a resize has paused and never by opening; the default size
+ *    is what new instances and old states open at, and a bad settings file is the design size
+ *  - the size sign: faint until the pointer is on it; a press, left, right or ctrl, opens its menu, with a tick at the
+ *    present size and those that do not fit the screen gray; a size asks the host for it, and the window is moved onto its
+ *    screen; a refusal beeps; the last line makes the present size the default; the keys held are let go, and
+ *    closing or destroying the editor closes the menu
+ *  - the window dragged by each edge and corner, as Bitwig does it: the edge or the corner stays by the pointer and what is not
+ *    dragged stays where it was, past the limits too; out and back is as before; with Option the centre stays, with Shift what
+ *    is not dragged does, pressed and let go in the middle too; in a host that keeps another corner and outside a drag the window is not moved
  *  - an LFO's pin, dragged from its tab: the knob under it is the LFO's PAGE and DEST at once, the
  *    host hearing of it only at the drop, as one undo step; dropped on nothing, or with Esc, or when
  *    the editor closes, it is as before; while a step is held it writes that step's locks; the
@@ -99,7 +106,24 @@ static const clap_host_state_t host_state = {h_dirty};
 static const clap_plugin_t *P;
 static int hides, hideMode;
 static void h_hints(const clap_host_t *h) { (void)h; }
-static bool h_resize(const clap_host_t *h, uint32_t w, uint32_t k) { (void)h; (void)w; (void)k; return false; }
+/* its request_resize: refuses, accepts and leaves the rest to the editor, or does as Bitwig: the window's top left corner stays */
+static NSWindow *W;
+static int resizes, resizeMode;
+static uint32_t resizeW, resizeH;
+static bool h_resize(const clap_host_t *h, uint32_t w, uint32_t k) {
+   (void)h;
+   ++resizes;
+   resizeW = w;
+   resizeH = k;
+   if (resizeMode == 2) {
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      NSRect r = [W frameRectForContentRect:NSMakeRect(0, 0, w, k)];
+      r.origin = NSMakePoint(NSMinX(W.frame), NSMaxY(W.frame) - r.size.height);
+      [W setFrame:r display:NO];
+      CHECK(g->set_size(P, w, k) && g->adjust_size(P, &w, &k) && w == resizeW && k == resizeH, "a size asked for is not kept: %ux%u", w, k);
+   }
+   return resizeMode != 0;
+}
 static bool h_show(const clap_host_t *h) { (void)h; return false; }
 static bool h_hide(const clap_host_t *h) {
    (void)h;
@@ -1274,13 +1298,17 @@ int main(int argc, char **argv) {
    /* a host resize scales the layout */
    uint32_t aw = 1000, ah = 100;
    CHECK(gui->can_resize(P) && gui->adjust_size(P, &aw, &ah), "adjust");
-   CHECK(aw >= 820 && abs((int)ah - (int)(aw * MT_GUI_H / MT_GUI_W)) <= 1, "aspect %u %u", aw, ah);
+   CHECK(aw >= 684 && abs((int)ah - (int)(aw * MT_GUI_H / MT_GUI_W)) <= 1, "aspect %u %u", aw, ah);
    CHECK(gui->set_size(P, aw, ah), "set_size");
    CHECK(fabs(V.bounds.size.width - MT_GUI_W) < 1e-6 && fabs(V.bounds.size.height - MT_GUI_H) < 1e-6, "bounds %.17g x %.17g", V.bounds.size.width, V.bounds.size.height);
 
-   for (uint32_t i = 600; i < 2900; ++i) {
-      uint32_t w1 = i, h1 = 0, w2, h2;
+   for (uint32_t i = 0; i < 4 * 2300; ++i) {   /* where no window is dragged: as wide or as high as asked and no larger, and the same when asked about it */
+      const uint32_t iw = i & 1 ? 600 + i / 4 : 5000, ih = i & 1 ? (i & 2 ? 5000 : (600 + i / 4) * 3 / 11) : (600 + i / 4) * 2 / 7;
+      uint32_t w1 = iw, h1 = ih, w2, h2;
       gui->adjust_size(P, &w1, &h1);
+      CHECK(h1 == w1 * MT_GUI_H / MT_GUI_W && w1 >= 684 && w1 <= 2736, "%ux%u: %ux%u", iw, ih, w1, h1);
+      CHECK((w1 <= iw && h1 <= ih) || w1 == 684, "%ux%u does not fit into %ux%u", w1, h1, iw, ih);
+      CHECK(w1 == iw || h1 == ih || w1 == 2736 || w1 == 684, "%ux%u could be larger in %ux%u", w1, h1, iw, ih);
       w2 = w1; h2 = h1;
       gui->adjust_size(P, &w2, &h2);
       CHECK(w1 == w2 && h1 == h2, "adjusting %ux%u again: %ux%u", w1, h1, w2, h2);
@@ -1303,25 +1331,171 @@ int main(int argc, char **argv) {
    CHECK(gui->set_size(P, 1600, 454) && gui->hide(P) && dirties == 2, "hide in a resize: dirty %d", dirties);
    CHECK(gui->show(P) && gui->set_size(P, 1710, 485) && gui->hide(P) && gui->show(P) && dirties == 3, "back");
 
-   /* SET 125% AS DEFAULT SIZE: refused while there is nowhere to write it */
-   const CGFloat sizeX = 240, sizeY = 7;
+   /* the size sign and its menu: "open" runs while the menu is */
+   const CGFloat sizeX = 200, sizeY = 7;
    char settings[1200], line[64] = "";
    snprintf(settings, sizeof settings, "%s/Library/Application Support/Mono Track.settings", home);
+   const NSRect strip = NSMakeRect(176, 0, 72, 14);
+   __block NSMenu *menu = nil;
+   __block int menus = 0, cancels = 0;
+   __block NSPoint menuAt = NSZeroPoint;
+   __block void (^open)(void) = nil;
+   Method mp = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:)), mc = class_getInstanceMethod(NSMenu.class, @selector(cancelTrackingWithoutAnimation));
+   IMP was_mp = method_setImplementation(mp, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *v) {
+      CHECK(!it && (v == V || !V), "where the menu opens");
+      menu = m; menuAt = o; ++menus;
+      if (open) open();
+      return YES;
+   }));
+   IMP was_mc = method_setImplementation(mc, imp_implementationWithBlock(^(NSMenu *m) { cancels += m == menu; }));
+   /* the window is on no screen, then on the first */
+   __block BOOL on = NO;
+   Method ms = class_getInstanceMethod(NSWindow.class, @selector(screen));
+   NSScreen *(*was_ms)(id, SEL) = (void *)method_getImplementation(ms);
+   method_setImplementation(ms, imp_implementationWithBlock(^NSScreen *(NSWindow *w) { return w == W ? on ? NSScreen.screens[0] : nil : was_ms(w, @selector(screen)); }));
+   [W setContentSize:NSMakeSize(1710, 485)];
+   const NSRect parked = W.frame;
+   void (^pick)(int) = ^(int k) {
+      open = ^{ NSMenuItem *it = menu.itemArray[k]; CHECK(it.enabled, "%s is gray", it.title.UTF8String); [NSApp sendAction:it.action to:it.target from:it]; };
+      click(sizeX, sizeY);
+      open = nil;
+   };
+   void (^hover)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) { [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]]; };
+   hover(600, 3);
+   CHECK(!brightIn(strip), "the sign stands out");
+   shot(dir, "17_size_sign");
+   ndirty = 0;
+   hover(sizeX, sizeY);
+   CHECK(redrawn(sizeX, sizeY) && brightIn(strip) > 10, "the sign does not show that it can be pressed");
+   ndirty = 0;
+   hover(600, 3);
+   CHECK(redrawn(sizeX, sizeY) && !brightIn(strip), "the sign stays lit");
+   hover(sizeX, sizeY);
+   open = ^{ CHECK(brightIn(strip), "the sign is faint while its menu is open"); };
+   mouse(NSEventTypeLeftMouseDown, sizeX, sizeY, 0, 1);   /* the menu takes the mouseUp */
+   open = nil;
+   CHECK(!brightIn(strip), "the sign stays lit when its menu closes");
+   CHECK(menus == 1 && menu.numberOfItems == 7 && !menu.autoenablesItems && menu.itemArray[5].isSeparatorItem, "%d menus, %ld lines", menus, (long)menu.numberOfItems);
+   CHECK(fabs(menuAt.x - 176) < 1 && menuAt.y >= 14 && menuAt.y < 20, "the menu at %g, %g", menuAt.x, menuAt.y);
+   static const int pct[5] = {50, 75, 100, 125, 150};
+   for (int k = 0; k < 5; ++k) {
+      NSMenuItem *it = menu.itemArray[k];
+      char t[8];
+      snprintf(t, sizeof t, "%d%%", pct[k]);
+      CHECK(!strcmp(it.title.UTF8String, t) && it.state == (pct[k] == 125), "line %d: %s, state %ld", k, it.title.UTF8String, (long)it.state);
+      CHECK(it.enabled, "%s is gray in a window on no screen", t);
+   }
+   CHECK(!strcmp(menu.itemArray[6].title.UTF8String, "Set 125% as Default Size") && menu.itemArray[6].enabled, "the last line: %s", menu.itemArray[6].title.UTF8String);
+   /* right- and ctrl-click too; not in the middle of a drag, nor under a setup window */
+   right(sizeX, sizeY);
+   mouse(NSEventTypeLeftMouseDown, sizeX, sizeY, NSEventModifierFlagControl, 1);
+   mouse(NSEventTypeLeftMouseUp, sizeX, sizeY, 0, 1);
+   CHECK(menus == 3, "right- and ctrl-click: %d menus", menus);
+   mouse(NSEventTypeLeftMouseDown, kx(0, 0), ky(0), 0, 1);
+   right(sizeX, sizeY);
+   mouse(NSEventTypeLeftMouseUp, kx(0, 0), ky(0), 0, 1);
+   CHECK(menus == 3, "a menu in the middle of a drag");
+   /* a size: the host refuses, accepts and leaves it to the editor, or does it itself */
+   resizeMode = 0; resizes = 0;
+   pick(1);
+   CHECK(resizes == 1 && resizeW == 1026 && resizeH == 291 && width() == 1710, "refused: asked %ux%u, now %d", resizeW, resizeH, width());
+   resizeMode = 1;
+   pick(1);
+   CHECK(resizes == 2 && width() == 1026 && V.frame.size.width == 1026 && V.frame.size.height == 291, "accepted: %d, %g", width(), V.frame.size.width);
+   resizeMode = 2;
+   pick(0);
+   CHECK(resizes == 3 && resizeW == 684 && resizeH == 194 && width() == 684 && V.frame.size.width == 684, "50%%: %ux%u", resizeW, resizeH);
+   shot(dir, "17_size_half");
+   pick(4);
+   CHECK(resizeW == 2052 && resizeH == 582 && width() == 2052, "150%%: %ux%u", resizeW, resizeH);
+   pick(2);
+   CHECK(resizeW == 1368 && resizeH == 388 && width() == 1368, "100%%: %ux%u", resizeW, resizeH);
    click(sizeX, sizeY);
+   CHECK(menu.itemArray[2].state && !menu.itemArray[3].state && !menu.itemArray[6].enabled && !strcmp(menu.itemArray[6].title.UTF8String, "Set 100% as Default Size"), "at the default: %s", menu.itemArray[6].title.UTF8String);
+   CHECK(NSMinX(W.frame) == NSMinX(parked) && NSMaxY(W.frame) == NSMaxY(parked), "a window on no screen was moved to %s", NSStringFromRect(W.frame).UTF8String);
+   pick(3);
+   CHECK(width() == 1710, "125%%: %d", width());
+   [NSThread sleepForTimeInterval:0.55];
+   pump();
+   CHECK(dirties == 4, "the sizes picked mark the project once: %d", dirties);
+   /* on a screen: what does not fit is gray, and a window that grows over the screen's edge is moved back onto it */
+   {
+      const NSRect v = NSScreen.screens[0].visibleFrame;
+      on = YES;
+      pick(0);
+      const double chrome = W.frame.size.height - V.frame.size.height;
+      static const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+      for (int c = 0; c < 4; ++c) {
+         pick(1);
+         const double ox = round(NSMinX(v) + corner[c][0] * (v.size.width - 1026)), oy = round(NSMinY(v) + corner[c][1] * (v.size.height - 291 - chrome));
+         [W setFrameOrigin:NSMakePoint(ox, oy)];
+         const NSRect a = W.frame;
+         pick(2);
+         const NSRect b = W.frame;
+         CHECK(NSMinX(b) >= NSMinX(v) && NSMaxX(b) <= NSMaxX(v) && NSMinY(b) >= NSMinY(v) && NSMaxY(b) <= NSMaxY(v), "corner %d: %s is not on the screen", c, NSStringFromRect(b).UTF8String);
+         CHECK(NSMinX(b) == fmin(NSMinX(a), NSMaxX(v) - 1368) && (corner[c][1] ? NSMaxY(b) == NSMaxY(a) : NSMinY(b) == NSMinY(v)), "corner %d: moved more than it takes, to %s", c, NSStringFromRect(b).UTF8String);
+      }
+      const double x0 = NSMinX(v) + 30, y0 = NSMaxY(v) - 388 - chrome - 20;   /* room enough: it stays */
+      [W setFrameOrigin:NSMakePoint(x0, y0)];
+      pick(1);
+      CHECK(NSMinX(W.frame) == x0 && NSMaxY(W.frame) == NSMaxY(v) - 20, "moved without need to %s", NSStringFromRect(W.frame).UTF8String);
+      click(sizeX, sizeY);
+      for (int k = 0; k < 5; ++k)
+         CHECK(menu.itemArray[k].enabled == (MT_GUI_W * pct[k] / 100 <= v.size.width && MT_GUI_H * pct[k] / 100 + chrome <= v.size.height), "%d%% on a screen of %g", pct[k], v.size.width);
+      /* a low screen grays by the height */
+      Method mv = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+      const NSRect low = NSMakeRect(NSMinX(v), NSMinY(v), 4000, 485 + chrome - 1);
+      IMP was_mv = method_setImplementation(mv, imp_implementationWithBlock(^NSRect(id sc) { (void)sc; return low; }));
+      click(sizeX, sizeY);
+      for (int k = 0; k < 5; ++k) CHECK(menu.itemArray[k].enabled == (k < 3), "%d%% on a low screen", pct[k]);
+      method_setImplementation(mv, was_mv);
+      /* a size refused moves nothing */
+      [W setFrameOrigin:NSMakePoint(NSMaxX(v) - 500, NSMinY(v) - 100)];
+      const NSRect over = W.frame;
+      resizeMode = 0;
+      pick(0);
+      CHECK(NSEqualRects(W.frame, over) && NSMaxX(over) > NSMaxX(v), "a refused size moved the window to %s", NSStringFromRect(W.frame).UTF8String);
+      resizeMode = 2;
+      on = NO;
+      [W setFrame:parked display:NO];
+      pick(3);
+      CHECK(width() == 1710, "125%% again: %d", width());
+   }
+   /* what is held is let go: a key's release never arrives while a menu is open */
+   setp(64 + 5, 64);
+   if (W.firstResponder != V) click(1288, 12 + 53 * 6 + 29);   /* KEYBOARD CAPTURE */
+   key(NSEventTypeKeyDown, 18);
+   CHECK([[V valueForKey:@"_heldKey"] intValue] == 1, "a key holds its trig");
+   open = ^{ CHECK(![[V valueForKey:@"_heldKey"] intValue], "a trig is held while the menu is open"); };
+   click(sizeX, sizeY);
+   open = nil;
+   key(NSEventTypeKeyUp, 18);
+   click(1288, 12 + 53 * 6 + 29);
+   /* closing the editor closes it */
+   open = ^{ cancels = 0; gui->hide(P); CHECK(cancels == 1, "hiding leaves the menu open"); };
+   click(sizeX, sizeY);
+   open = nil;
+   CHECK(gui->show(P), "show");
+   cancels = 0;
+   CHECK(gui->hide(P) && gui->show(P) && !cancels, "a menu that is closed was cancelled");
+   [NSThread sleepForTimeInterval:0.55];
+   pump();
+   dirties = 3;
+
+   /* Set 125% as Default Size: refused while there is nowhere to write it */
+   pick(6);
    CHECK(access(settings, F_OK), "a settings file with no folder");
    snprintf(logs, sizeof logs, "mkdir -p '%s/Library/Application Support'", home);
    CHECK(!system(logs), "the folder");
-   const NSRect strip = NSMakeRect(176, 0, 150, 14);
-   CHECK(brightIn(strip) > 20, "SET 125%% AS DEFAULT SIZE does not show");
-   shot(dir, "17_size_offered");
    ndirty = 0;
-   click(sizeX, sizeY);
-   CHECK(redrawn(sizeX, sizeY) && !brightIn(strip), "the offer did not go away");
+   pick(6);
+   CHECK(redrawn(sizeX, sizeY), "the sign does not say that it is the default");
    shot(dir, "18_size_default");
    FILE *sf = fopen(settings, "r");
    CHECK(sf && fgets(line, sizeof line, sf) && !strcmp(line, "editor_width 1710\n"), "settings: %s", line);
    fclose(sf);
    CHECK(dirties == 3, "the default size marked the project");
+   method_setImplementation(ms, (IMP)was_ms);
    /* an instance that has no size opens at it; one that has keeps its own */
    {
       const clap_plugin_t *q = f->create_plugin(f, &host, P->desc->id);
@@ -1366,6 +1540,26 @@ int main(int argc, char **argv) {
 
    gui->destroy(P);
    CHECK(W.contentView.subviews.count == 0, "removed");
+   V = nil;
+   /* destroyed while the size menu is open: a fresh editor, so nothing of this test still holds it */
+   __weak NSView *gone = nil;
+   __unsafe_unretained NSView *view = nil;
+   @autoreleasepool {
+      CHECK(gui->create(P, CLAP_WINDOW_API_COCOA, false) && gui->set_parent(P, &cw) && gui->show(P), "a fresh editor");
+      view = W.contentView.subviews.firstObject;
+      gone = view;
+   }
+   @autoreleasepool {
+      NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:[view convertPoint:NSMakePoint(sizeX, sizeY) toView:nil] modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+      const int was = menus;
+      open = ^{ cancels = 0; gui->destroy(P); CHECK(cancels && gone, "destroyed under its menu: cancelled %d times, %s", cancels, gone ? "alive" : "gone"); };
+      [view mouseDown:e];
+      CHECK(menus == was + 1, "no menu");
+      open = nil;
+   }
+   method_setImplementation(mp, was_mp);
+   method_setImplementation(mc, was_mc);
+   CHECK(W.contentView.subviews.count == 0 && !gone, "removed, %s", gone ? "but alive" : "and gone");
 
    /* capture was off just now; a new editor of the same plug-in does not remember that */
    CHECK(gui->create(P, CLAP_WINDOW_API_COCOA, false) && gui->set_parent(P, &cw), "reopen");
@@ -1378,6 +1572,169 @@ int main(int argc, char **argv) {
    gui->destroy(P);
    [W close];
    P->destroy(P);
+
+   /* the window's edges and corners. Bitwig 6.1.10 lets AppKit resize the window, asks adjust_size, gives the window the
+      answer, its top left corner staying, asks about that too, and sets each answer on its way back */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create");
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(180, 400, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "parent/show");
+      V = W.contentView.subviews.firstObject;
+      __block BOOL live = NO;
+      __block NSUInteger buttons = 0, flags = 0;
+      __block int moves = 0, asked = 0;
+      __block NSPoint mouse = NSZeroPoint;
+      class_addMethod(V.class, @selector(inLiveResize), imp_implementationWithBlock(^BOOL(id v) { (void)v; return live; }), "B@:");
+      Method mb = class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons)), mf = class_getClassMethod(NSEvent.class, @selector(modifierFlags));
+      Method mo = class_getInstanceMethod(NSWindow.class, @selector(setFrameOrigin:)), ml = class_getClassMethod(NSEvent.class, @selector(mouseLocation));
+      IMP was_ml = method_setImplementation(ml, imp_implementationWithBlock(^NSPoint(id c) { (void)c; return mouse; }));
+      IMP was_mb = method_setImplementation(mb, imp_implementationWithBlock(^NSUInteger(id c) { (void)c; return buttons; }));
+      IMP was_mf = method_setImplementation(mf, imp_implementationWithBlock(^NSUInteger(id c) { (void)c; return flags; }));
+      void (*was_mo)(id, SEL, NSPoint) = (void *)method_getImplementation(mo);
+      method_setImplementation(mo, imp_implementationWithBlock(^(id w, NSPoint o) { ++moves; was_mo(w, @selector(setFrameOrigin:), o); }));
+      __block BOOL keepBottom = NO;   /* another host: the bottom left corner stays */
+      __block void (^fit)(void);
+      void (^const fit1)(void) = ^{
+         const NSRect c = [W contentRectForFrameRect:W.frame];
+         const uint32_t cw1 = (uint32_t)c.size.width, ch1 = (uint32_t)c.size.height;
+         uint32_t aw1 = cw1, ah1 = ch1;
+         ++asked;
+         CHECK(g->can_resize(P) && g->adjust_size(P, &aw1, &ah1), "adjust");
+         if (aw1 != cw1 || ah1 != ch1) {
+            CHECK(asked < 9, "it goes on and on");
+            NSRect r = [W frameRectForContentRect:NSMakeRect(0, 0, aw1, ah1)];
+            r.origin = NSMakePoint(NSMinX(W.frame), keepBottom ? NSMinY(W.frame) : NSMaxY(W.frame) - r.size.height);
+            [W setFrame:r display:NO];
+            fit();
+         }
+         CHECK(g->set_size(P, aw1, ah1), "set_size");
+      };
+      fit = fit1;
+      static const int edge[8][2] = {{1, 0}, {-1, 0}, {0, -1}, {0, 1}, {1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
+      for (int seen = 1; seen >= 0; --seen)              /* the pointer is where the drag began, or has left already */
+      for (int host2 = 0; host2 < 2; ++host2)
+      for (int mod = 0; mod < 7; ++mod)                  /* none, then Option and Shift: for a while in the middle of the drag, from its start, and all along */
+      for (int e = 0; e < 8; ++e)
+      for (int k = 0; k < 3 * 6; ++k) {
+         static const uint32_t from[3] = {1368, 1000, 2300};
+         const int ex = edge[e][0], ey = edge[e][1], way = k / 3, N = 40;
+         const uint32_t fw = from[k % 3];
+         keepBottom = host2;
+         live = NO; buttons = 0; flags = 0;
+         [W setFrame:[W frameRectForContentRect:NSMakeRect(180, 400, fw, fw * MT_GUI_H / MT_GUI_W)] display:NO];
+         fit();
+         NSRect s = W.frame;   /* where it starts, from where Option last changed */
+         const NSRect s0 = s;
+         const double chrome = s.size.height - V.frame.size.height;
+         CHECK(V.frame.size.width == fw && NSMinX(s) == 180, "the start: %g at %g", V.frame.size.width, NSMinX(s));
+         live = YES; buttons = 1; moves = 0;
+         /* at the corner itself, or at its far ends (16 points along one edge); an edge is grabbed 17 points from its corners */
+         const double at1 = k % 3 == 0 ? 0 : k % 3 == 1 ? 16 : -2, at2 = k % 3 == 2 ? 16 : 0;
+         mouse = !seen ? NSMakePoint(NSMidX(s), NSMidY(s)) :
+                 NSMakePoint(ex < 0 ? NSMinX(s) + at1 : ex > 0 ? NSMaxX(s) - at1 : k & 1 ? NSMinX(s) + 17 : NSMaxX(s) - 17,
+                             ey < 0 ? NSMinY(s) + at2 : ey > 0 ? NSMaxY(s) - at2 : k & 1 ? NSMinY(s) + 17 : NSMaxY(s) - 17);
+         const NSEventModifierFlags modf = !mod ? 0 : mod & 1 ? NSEventModifierFlagOption : NSEventModifierFlagShift;
+         if (mod > 4) flags = modf;
+         [V viewWillStartLiveResize];
+         BOOL was = flags == NSEventModifierFlagOption, shifted = NO;
+         for (int i = 1; i <= N; ++i) {
+            const double t = (double)i / N, t2 = way == 2 ? sin(i * M_PI / N) : way == 3 ? sin(2 * i * M_PI / N) : t;
+            const double out = round((way == 0 ? 300 : way == 1 ? -300 : way == 5 ? -2000 : 250) * (way == 4 ? 0 : t2));
+            const double up = round((way == 0 ? 90 : way == 1 ? -90 : way == 5 ? -600 : way == 4 ? 70 : way == 3 ? -60 : 70) * (way == 2 || way == 3 ? sin(i * M_PI * 2 / N) : t));
+            if (mod && mod < 5 && i == (mod > 2 ? 1 : N / 2)) flags = modf;
+            if (mod && mod < 5 && i == (mod > 2 ? 11 : N / 2 + 10)) flags = 0;
+            const BOOL mid = flags == NSEventModifierFlagOption, shift = flags == NSEventModifierFlagShift;
+            shifted |= shift;
+            if (mid != was) s = W.frame;
+            was = mid;
+            NSRect n = W.frame;   /* what is not dragged is where the window is; what is, by the pointer */
+            double l = NSMinX(n), r = NSMaxX(n), b = NSMinY(n), u = NSMaxY(n);
+            if (ex < 0) l = fmin(NSMinX(s0) - out, r - 100);
+            if (ex > 0) r = fmax(NSMaxX(s0) + out, l + 100);
+            if (ey < 0) b = fmin(NSMinY(s0) - up, u - 60);
+            if (ey > 0) u = fmax(NSMaxY(s0) + up, b + 60);
+            if (mid && ex) {   /* as AppKit (measured, macOS 27): the width by the edge's way, around the centre it had when Option went down */
+               const double half = fmax(n.size.width + 2 * (ex < 0 ? NSMinX(n) - (NSMinX(s0) - out) : NSMaxX(s0) + out - NSMaxX(n)), 100) / 2;
+               l = round(NSMidX(s) - half); r = l + 2 * half;
+            }
+            if (mid && ey) {
+               const double half = fmax(n.size.height + 2 * (ey < 0 ? NSMinY(n) - (NSMinY(s0) - up) : NSMaxY(s0) + up - NSMaxY(n)), 60) / 2;
+               b = round(NSMidY(s) - half); u = b + 2 * half;
+            }
+            if (shift) {   /* the shape is kept: an edge moves the two beside it, around the start's centre; a corner goes the shorter way */
+               const double a = s0.size.width / s0.size.height;
+               if (!ey) { const double hh = fmax(round((r - l) / a), 60); b = floor(NSMidY(s0) - hh / 2); u = b + hh; }
+               else if (!ex) { const double ww = round((u - b) * a); l = floor(NSMidX(s0) - ww / 2); r = l + ww; }
+               else {
+                  const double ww = fmax(fmin(r - l, round((u - b) * a)), 300), hh = round(ww / a);
+                  if (ex < 0) l = r - ww; else r = l + ww;
+                  if (ey < 0) b = u - hh; else u = b + hh;
+               }
+            }
+            const double pw1 = r - l, ph1 = u - b - chrome, w0 = n.size.width, h0 = n.size.height - chrome;
+            asked = moves = 0;
+            [W setFrame:NSMakeRect(l, b, r - l, u - b) display:NO];
+            fit();
+            n = W.frame;
+            const double w = n.size.width, h = n.size.height - chrome;
+            uint32_t gw1, gh1;
+            CHECK(g->get_size(P, &gw1, &gh1) && gw1 == w && gh1 == h && V.frame.size.width == w && V.frame.size.height == h, "edge %d way %d: the window %gx%g, the plug-in %ux%u", e, way, w, h, gw1, gh1);
+            CHECK(gh1 == gw1 * MT_GUI_H / MT_GUI_W && gw1 >= 684 && gw1 <= 2736, "edge %d way %d: %ux%u", e, way, gw1, gh1);
+            CHECK(asked <= 2, "asked %d times", asked);
+            CHECK(moves <= 1, "edge %d way %d mod %d: moved %d times", e, way, mod, moves);
+            if (mid) {
+               CHECK(fabs(NSMidX(n) - NSMidX(s)) <= 0.5 && fabs(NSMidY(n) - NSMidY(s)) <= 0.5, "edge %d way %d step %d: Option moved the centre by %g, %g", e, way, i, NSMidX(n) - NSMidX(s), NSMidY(n) - NSMidY(s));
+            } else if (shifted && !seen) {
+               CHECK(!moves, "edge %d way %d: moved with Shift, and the start not seen", e, way);
+               continue;
+            } else {
+               CHECK(shifted || ex < 0 || ey > 0 || !moves, "edge %d way %d: %d moves%s", e, way, moves, host2 ? " of another host's window" : "");
+               if ((host2 && !shifted) || (!seen && way == 4 && ex && ey)) continue;   /* pulled straight and the start not seen: an edge */
+               if (!seen && mod && ex && ey) continue;
+               CHECK(ex < 0 ? NSMaxX(n) == NSMaxX(s) : NSMinX(n) == NSMinX(s), "edge %d way %d mod %d step %d: sideways by %g", e, way, mod, i, ex < 0 ? NSMaxX(n) - NSMaxX(s) : NSMinX(n) - NSMinX(s));
+               CHECK(ey > 0 ? NSMinY(n) == NSMinY(s) : NSMaxY(n) == NSMaxY(s), "edge %d way %d mod %d step %d: up by %g", e, way, mod, i, ey > 0 ? NSMinY(n) - NSMinY(s) : NSMaxY(n) - NSMaxY(s));
+            }
+            if (host2) continue;
+            if (!ey && pw1 >= 684 && pw1 <= 2736) CHECK(w == pw1, "edge %d way %d mod %d: %g by a pointer at %g", e, way, mod, w, pw1);
+            if (!ex && ph1 >= 194 && ph1 <= 776) CHECK(h == ph1, "edge %d way %d mod %d: %g high by a pointer at %g", e, way, mod, h, ph1);
+            if (ex && ey && (seen || (!mod && i > 3 && pw1 != w0 && ph1 != h0))) {   /* a corner: nearest to the pointer on the diagonal */
+               const double want = fmin(fmax((pw1 * MT_GUI_W + ph1 * MT_GUI_H) / (MT_GUI_W * (double)MT_GUI_W + MT_GUI_H * (double)MT_GUI_H) * MT_GUI_W, 684), 2736);
+               CHECK(fabs(w - want) <= 1 || (pw1 == w && ph1 == h), "edge %d way %d step %d: %g, nearest is %g", e, way, i, w, want);
+            }
+         }
+         /* a height stands for the three or four widths that have it */
+         if (mod == 5 && !host2 && (way == 3 || way == 2) && (!ex || !ey))   /* around a centre an odd size is off by one */
+            CHECK(fabs(W.frame.size.width - s0.size.width) <= (ey ? 5 : 1) && fabs(W.frame.size.height - s0.size.height) <= 1,
+                  "edge %d way %d, Option: out and back is %gx%g, was %gx%g", e, way, W.frame.size.width, W.frame.size.height, s0.size.width, s0.size.height);
+         if (!mod && !host2 && (way == 3 || (way == 2 && (!ex || !ey))))
+            CHECK(ey ? fabs(W.frame.size.width - s.size.width) <= 3 && fabs(W.frame.size.height - s.size.height) <= (ex ? 1 : 0) : NSEqualRects(W.frame, s),
+                  "edge %d way %d: out and back is %gx%g, was %gx%g", e, way, W.frame.size.width, W.frame.size.height, s.size.width, s.size.height);
+      }
+      /* a zoom is a live resize with no button down; a size set with the button down may be no live resize */
+      for (int k = 0; k < 2; ++k) {
+         live = !k; buttons = k; flags = 0;
+         uint32_t zw = 1728, zh = 1060;
+         moves = 0;
+         [V viewWillStartLiveResize];
+         [W setFrame:[W frameRectForContentRect:NSMakeRect(0, 0, 1728, 1060)] display:NO];
+         CHECK(g->adjust_size(P, &zw, &zh) && zw == 1728 && zh == 490, "zoomed: %ux%u", zw, zh);
+         CHECK(g->set_size(P, zw, zh) && !moves, "a zoomed window was moved");
+      }
+      live = NO;
+      method_setImplementation(mb, was_mb);
+      method_setImplementation(mf, was_mf);
+      method_setImplementation(ml, was_ml);
+      method_setImplementation(mo, (IMP)was_mo);
+      fit = nil;
+      g->destroy(P);
+      [W close];
+      P->destroy(P);
+   }
 
    /* an FX machine's editor */
    {

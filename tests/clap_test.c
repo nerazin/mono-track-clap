@@ -641,7 +641,7 @@ int main(int argc, char **argv) {
          {
             const clap_plugin_state_context_t *cq = q->get_extension(q, CLAP_EXT_STATE_CONTEXT);
             const struct { int version, in; uint32_t from, to; int out; } w[] = {
-               {6, 0, 0, 0, 0}, {6, 1710, 0, 0, 1710}, {6, 5000, 0, 0, 2736}, {6, 10, 0, 0, 821}, {5, 0, 0, 0, 0},
+               {6, 0, 0, 0, 0}, {6, 1710, 0, 0, 1710}, {6, 5000, 0, 0, 2736}, {6, 10, 0, 0, 684}, {6, 700, 0, 0, 700}, {5, 0, 0, 0, 0},
                {6, 1710, CLAP_STATE_CONTEXT_FOR_PROJECT, CLAP_STATE_CONTEXT_FOR_DUPLICATE, 1710},
                {6, 1500, CLAP_STATE_CONTEXT_FOR_PRESET, 0, 1710},                                /* a preset leaves it alone */
                {6, 1500, CLAP_STATE_CONTEXT_FOR_DUPLICATE, CLAP_STATE_CONTEXT_FOR_PRESET, 0},   /* and is saved without one */
