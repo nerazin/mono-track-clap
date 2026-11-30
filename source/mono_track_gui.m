@@ -34,7 +34,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_12_0
+#define MTEditorView MonoTrackEditorView_0_13_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -45,7 +45,8 @@ static const char *const kSection[4] = {NULL, "AMP", "FILT", "EFX"};   /* the fi
 static const char *const kSpeed[4] = {"1X", "2X", "3/4X", "3/2X"};
 static const char *const kPadKey[16] = {"1", "2", "3", "4", "5", "6", "7", "8", "Q", "W", "E", "R", "T", "Y", "U", "I"};
 /* Physical keys, so Shift and non-Latin layouts do not change them. */
-static const unsigned short kKeyCode[16] = {18, 19, 20, 21, 23, 22, 26, 28, 12, 13, 14, 15, 17, 16, 32, 34};
+enum { K_REC = 16, K_ERASE, K_CLEAR, K_COUNT };   /* after the trigs: A, S and D, the row under them */
+static const unsigned short kKeyCode[K_COUNT] = {18, 19, 20, 21, 23, 22, 26, 28, 12, 13, 14, 15, 17, 16, 32, 34, 0, 1, 2};
 static const double kTapSeconds = 0.25;   /* shorter is a tap (toggles the trig), longer only shows the step */
 static const double kNoteFade = 0.7;      /* seconds a MIDI note's line takes to fade */
 static const double kScrollPause = 0.25;  /* a wheel idle this long has finished its scroll */
@@ -250,7 +251,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    int _n, _tab;
    uint64_t _sig[C_MAX];
    BOOL _keys;
+   BOOL _focus;         /* the window had the keys when last drawn */
    unsigned _heldMouse, _heldKey, _heldLatch, _edited;   /* step masks */
+   int _erasing;        /* what holds ERASE: 1 the mouse, 2 its key */
+   int _recBy;          /* what pressed REC last and is still down, as above, or 0 */
+   NSTimeInterval _recAt;
    NSTimeInterval _downAt[16], _noteAt[UI_STEPS];
    uint32_t _noteSeen[UI_STEPS];
    int _page;           /* the page the pads show */
@@ -345,8 +350,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_SWITCH id:P_TRIG_LFO section:1 rect:NSMakeRect(1064, 294, 60, 26) label:"LFO"];
    [self add:C_SWITCH id:P_LOCK_END section:1 rect:NSMakeRect(1136, 294, 76, 26) label:"NOTE ENDS"];
    [self add:C_CLEAR id:0 section:0 rect:NSMakeRect(1136, 346, 76, 26) label:"CLR LOCKS"];
-   [self add:C_REC id:0 section:0 rect:NSMakeRect(1136, 324, 34, 18) label:"REC"];
-   [self add:C_ERASE id:0 section:0 rect:NSMakeRect(1173, 324, 39, 18) label:"ERASE"];
+   [self add:C_REC id:0 section:0 rect:NSMakeRect(1136, 324, 32, 18) label:"REC"];
+   [self add:C_ERASE id:0 section:0 rect:NSMakeRect(1171, 324, 41, 18) label:"ERASE"];
    [self add:C_LEN id:0 section:0 rect:NSMakeRect(936, 346, 48, 26) label:"LEN"];
    [self add:C_SPEED id:0 section:0 rect:NSMakeRect(988, 346, 38, 26) label:NULL];
    static const char *const pages[4] = {"1", "2", "3", "4"};
@@ -451,6 +456,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
    [C(BG, 1) setFill];
    NSRectFill(self.bounds);
+   if ([self focused]) strokeRound(self.bounds, 0, 1, C(VALUE, 0.45));
    for (int s = 0; s < 5; ++s) {
       const NSRect r = NSMakeRect(16 + 240 * s, 44, 228, 222);
       fillRound(r, 6, C(PANEL, 1));
@@ -812,18 +818,27 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const BOOL on = [self switchOn:c], inRow = c->section == 1;
    const NSRect box = inRow ? c->r : NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width, 24);
    if (!inRow) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
-   if (on) fillRound(box, 5, C(VALUE, 1));
+   const BOOL lit = c->kind == C_KEYS ? [self keysReach] : on;
+   if (lit) fillRound(box, 5, C(VALUE, 1));
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
    const char *t = inRow ? c->label : on ? "ON" : "OFF";
    drawText(t, NSMakeRect(box.origin.x, box.origin.y + (box.size.height - 15) / 2, box.size.width, 15), 11, NSFontWeightSemibold,
-            on ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+            lit ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+}
+/* The window has the keys: Esc is the editor's, and with KEYBOARD CAPTURE its other keys are. */
+- (BOOL)focused { return self.window.isKeyWindow; }
+- (BOOL)keysReach { return _keys && [self focused] && (_field || self.window.firstResponder == self); }
+/* A button's name and, smaller, its key, which is bright while a press would reach it. */
+- (void)drawName:(const Ctl *)c key:(const char *)key size:(CGFloat)size color:(NSColor *)color keyColor:(NSColor *)kc {
+   const CGFloat w = 0.62 * size * strlen(c->label), gap = size / 3, kw = 4.7, x = NSMidX(c->r) - (w + gap + kw) / 2, y = NSMidY(c->r);   /* 0.62: the font's advance */
+   drawText(c->label, NSMakeRect(x, y - 6, w + 2, 13), size, NSFontWeightSemibold, color, NSTextAlignmentLeft);
+   drawText(key, NSMakeRect(x + w + gap, y - 5, kw + 2, 12), 7.5, NSFontWeightSemibold, kc, NSTextAlignmentLeft);
 }
 
 - (void)drawClear:(const Ctl *)c {
    const BOOL can = [self canClear];
    strokeRound(c->r, 5, 1, can ? C(LOCK, 1) : C(LINE, 1));
-   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + (c->r.size.height - 14) / 2, c->r.size.width, 14), 9.5, NSFontWeightSemibold,
-            can ? C(LOCK, 1) : C(MUTED, 0.55), NSTextAlignmentCenter);
+   [self drawName:c key:"D" size:9.5 color:can ? C(LOCK, 1) : C(MUTED, 0.55) keyColor:[self keysReach] ? can ? C(LOCK, 1) : C(MUTED, 1) : C(MUTED, 0.4)];
 }
 - (BOOL)canClear {
    const unsigned h = [self held];
@@ -906,7 +921,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (latched) { const CGFloat dash[2] = {4, 3}; [ring setLineDash:dash count:2 phase:0]; }
    [ring stroke];
    drawText(c->label, NSMakeRect(pad.origin.x, pad.origin.y + 12, pad.size.width, 18), 14, NSFontWeightSemibold,
-            held ? C(LOCK, 1) : _keys ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
+            held ? C(LOCK, 1) : [self keysReach] ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
    const int note = [self noteLevel:step];
    if (note) fillRound(NSMakeRect(cx - 21, c->r.origin.y + 75, 42, 3), 1.5, C(NOTE, note / 16.0));
    CGContextRestoreGState(g);
@@ -949,7 +964,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    MTEditorView *me = self;   /* the host may destroy the editor while the menu is open */
    [self closeField:2];
    [self endScroll];
-   _heldKey = 0;   /* a key released while a menu is open never arrives */
+   [self letKeysGo];   /* a key released while a menu is open never arrives */
    const int now = percent(self.frame.size.width);
    const NSSize room = self.window.screen.visibleFrame.size, full = self.window.frame.size, view = self.frame.size;
    NSMenu *menu = [NSMenu new];
@@ -996,8 +1011,8 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    NSColor *color = on ? C(TRIG, 1) : erase ? C(LINE, 1) : C(MUTED, 0.8);
    if (lit) fillRound(c->r, 3, color);
    else strokeRound(c->r, 3, 1, color);
-   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 3, c->r.size.width, 13), 9, NSFontWeightSemibold,
-            lit ? C(DARK, 1) : on ? C(TRIG, 1) : erase ? C(MUTED, 0.4) : C(TEXT, 0.85), NSTextAlignmentCenter);
+   NSColor *name = lit ? C(DARK, 1) : on ? C(TRIG, 1) : erase ? C(MUTED, 0.4) : C(TEXT, 0.85);
+   [self drawName:c key:erase ? "S" : "A" size:9 color:name keyColor:lit ? C(DARK, 1) : [self keysReach] && (on || !erase) ? on ? name : C(MUTED, 1) : C(MUTED, 0.4)];
 }
 /* The pads show another page: what was held on this one is let go. */
 - (void)showPage:(int)k {
@@ -1221,15 +1236,16 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       }
       return mix(mix(h, [self held] != 0), [self turning:ident]);
    }
-   case C_SWITCH: case C_KEYS: return mix(h, [self switchOn:c]);
+   case C_SWITCH: return mix(h, [self switchOn:c]);
+   case C_KEYS: return mix(mix(h, _keys), [self keysReach]);
    case C_SETUP: return mix(h, _setup == c->id);
-   case C_CLEAR: return mix(h, [self canClear]);
+   case C_CLEAR: return mix(mix(h, [self canClear]), [self keysReach]);
    case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: {
       const BOOL shown = [self copyButtonShown:c];
       return mix(mix(h, shown), shown ? [self copyButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
    }
-   case C_REC: return mix(mix(h, [self armed]), [self recLit]);
-   case C_ERASE: return mix(mix(h, [self armed]), atomic_load_explicit(&_ui->erase, memory_order_relaxed));
+   case C_REC: return mix(mix(mix(h, [self armed]), [self recLit]), [self keysReach]);
+   case C_ERASE: return mix(mix(mix(h, [self armed]), atomic_load_explicit(&_ui->erase, memory_order_relaxed)), [self keysReach]);
    case C_SIZE: return mix(mix(h, [self sizeIsDefault]), percent(self.frame.size.width));
    case C_LEN: return mix(h, [self length]);
    case C_SPEED: return mix(h, atomic_load_explicit(&_ui->speed, memory_order_relaxed));
@@ -1242,7 +1258,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const unsigned pages = [self stepPages:t];
       h = mix(mix(mix(h, t), atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> t & 1), pages);
       h = mix(mix(h, [self held] >> c->id & 1), _heldLatch >> c->id & 1);
-      h = mix(mix(mix(h, [self playing] == t), _keys), t >= [self length]);
+      h = mix(mix(mix(h, [self playing] == t), [self keysReach]), t >= [self length]);
       return mix(mix(h, pages ? [self pulseLevel] : 0), [self noteLevel:t]);
    }
    }
@@ -1253,6 +1269,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
    if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
    [self checkHolds];
+   if (![self armed]) _erasing = 0;
+   if ([self focused] != _focus) { _focus = !_focus; self.needsDisplay = YES; }   /* its frame */
    if (_page > [self lastPage]) [self showPage:0];   /* the pattern got shorter: back to the first page, as the unit goes */
    for (int t = 0; t < UI_STEPS; ++t) {
       const uint32_t n = atomic_load_explicit(&_ui->notes[t], memory_order_relaxed);
@@ -1326,7 +1344,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 /* Does not make the window key: the editor takes keys only once its window has the focus. */
 - (void)takeKeys { if (_keys && !_field) [self.window makeFirstResponder:self]; }
 /* A key released while another window has focus never arrives. */
-- (void)windowResigned:(NSNotification *)n { (void)n; _heldKey = 0; [self closeField:2]; }
+- (void)windowResigned:(NSNotification *)n { (void)n; [self letKeysGo]; [self closeField:2]; }
 - (void)windowBecameKey:(NSNotification *)n { (void)n; [self takeKeys]; }
 - (void)windowClosing:(NSNotification *)n { (void)n; [self closeEditing]; }
 
@@ -1341,6 +1359,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _dragCtl = -1;
    [self endScroll];
    mt_ui_rec(_p, NO);
+   _erasing = 0;
    [self sizeSettled];
    self.needsDisplay = YES;
 }
@@ -1604,11 +1623,42 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)padUp:(int)step {
    if (!(_edited >> step & 1) && CACurrentMediaTime() - _downAt[step] < kTapSeconds) [self toggleTrig:step];
 }
+/* ERASE, until its button and its key are both up, or REC is off (see tick:). */
+- (void)erase:(BOOL)on by:(int)who {
+   _erasing = on ? _erasing | who : _erasing & ~who;
+   atomic_store_explicit(&_ui->erase, _erasing && [self armed], memory_order_relaxed);
+}
+/* A press on REC or its key turns it on or off. Held down longer than a tap, it is on until it is let go. */
+- (void)rec:(BOOL)down by:(int)who {
+   if (down) {
+      mt_ui_rec(_p, ![self armed]);
+      _recBy = who;
+      _recAt = CACurrentMediaTime();
+   } else if (_recBy == who) {
+      _recBy = 0;
+      if (CACurrentMediaTime() - _recAt >= kTapSeconds) mt_ui_rec(_p, NO);
+   }
+}
+- (void)letKeysGo {
+   _heldKey = 0;
+   [self erase:NO by:2];
+   [self rec:NO by:2];
+}
+/* Nothing to clear is no edit, but the held trigs' keys were no taps. */
+- (void)clearLocks {
+   const unsigned h = [self held];
+   _edited |= h;
+   if (![self canClear]) return;
+   for (int t = 0; t < UI_PAGE; ++t)
+      if (h >> t & 1)
+         for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&_ui->lock[[self stepOf:t]][id], -1, memory_order_relaxed);
+   mt_ui_pattern_changed(_p, "Clear Locks");
+}
 - (void)setKeys:(BOOL)on {
    _keys = on;
    if (on) { [self.window makeKeyWindow]; [self.window makeFirstResponder:self]; }
    else {
-      _heldKey = 0;
+      [self letKeysGo];
       if (self.window.firstResponder == self) [self.window makeFirstResponder:nil];
    }
 }
@@ -1678,11 +1728,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       mt_ui_change_begin(_p);
       break;
    case C_KEYS: [self setKeys:!_keys]; break;
-   case C_REC: mt_ui_rec(_p, ![self armed]); break;
-   case C_ERASE:
-      if (![self armed]) break;
-      atomic_store_explicit(&_ui->erase, YES, memory_order_relaxed);   /* until mouseUp, or REC is off */
-      break;
+   case C_REC: [self rec:YES by:1]; break;
+   case C_ERASE: [self erase:YES by:1]; break;   /* until mouseUp */
    case C_SIZE: [self openSizes:c]; return;   /* the editor may be gone */
    case C_SWITCH: mt_ui_set(_p, c->id, [self base:c->id] >= 0.5 ? 0 : 1); break;
    case C_COPY: case C_PASTE:
@@ -1701,15 +1748,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
          _flashAt = CACurrentMediaTime();
       }
       break;
-   case C_CLEAR: {
-      const unsigned h = [self held];
-      for (int t = 0; t < UI_PAGE; ++t)
-         if (h >> t & 1)
-            for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&_ui->lock[[self stepOf:t]][id], -1, memory_order_relaxed);
-      _edited |= h;
-      mt_ui_pattern_changed(_p, "Clear Locks");
-      break;
-   }
+   case C_CLEAR: [self clearLocks]; break;
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
       if (mt_ui_unused(_p, ident)) return;
@@ -1772,6 +1811,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)mouseUp:(NSEvent *)e {
    [self checkHolds];
+   [self erase:NO by:1];
+   [self rec:NO by:1];
    if (_pinLoose) return;   /* its press was not on a knob */
    if (_pin >= 0) {
       [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -1789,7 +1830,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
          else [self writeLock:_dragId value:[self base:_dragId]];
       }
    }
-   atomic_store_explicit(&_ui->erase, NO, memory_order_relaxed);
    _dragCtl = _dragId = -1;
    _dragGesture = _dragRec = NO;
    mt_ui_change_end(_p);
@@ -1851,26 +1891,42 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self tick:nil];
 }
 
+/* The trig whose key it is, or K_REC, K_ERASE, K_CLEAR; -1: the host's. */
 - (int)padForKey:(NSEvent *)e {
-   if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) return -1;
-   for (int i = 0; i < 16; ++i)
+   if (!_keys) return -1;
+   for (int i = 0; i < K_COUNT; ++i)
       if (kKeyCode[i] == e.keyCode) return i;
    return -1;
 }
 - (void)keyDown:(NSEvent *)e {
-   const int step = _keys ? [self padForKey:e] : -1;
-   if (step < 0) { [super keyDown:e]; return; }   /* every other key stays the host's */
+   const int k = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption) ? -1 : [self padForKey:e];
+   if (k < 0) { [super keyDown:e]; return; }   /* every other key stays the host's */
    if (e.isARepeat) return;
-   _heldKey |= 1u << step;
-   [self padDown:step];
+   if (k < UI_PAGE) {
+      _heldKey |= 1u << k;
+      [self padDown:k];
+   } else if (_pin < 0) {   /* what their buttons do, which a pin on its way leaves alone */
+      if (k == K_REC) [self rec:YES by:2];
+      else if (k == K_ERASE) [self erase:YES by:2];
+      else [self clearLocks];
+   }
    [self tick:nil];
 }
+/* A release is taken with any modifier, or a hold would not end. */
 - (void)keyUp:(NSEvent *)e {
-   const int step = _keys ? [self padForKey:e] : -1;
-   if (step < 0 || !(_heldKey >> step & 1)) { [super keyUp:e]; return; }
-   _heldKey &= ~(1u << step);
-   [self padUp:step];
+   const int k = [self padForKey:e];
+   if (k < 0 || (k < UI_PAGE && !(_heldKey >> k & 1))) { [super keyUp:e]; return; }
+   if (k < UI_PAGE) {
+      _heldKey &= ~(1u << k);
+      [self padUp:k];
+   } else if (k == K_REC) [self rec:NO by:2];
+   else if (k == K_ERASE) [self erase:NO by:2];
    [self tick:nil];
+}
+/* macOS tells nobody of a key let go while Cmd is down. */
+- (void)flagsChanged:(NSEvent *)e {
+   if (e.modifierFlags & NSEventModifierFlagCommand) [self letKeysGo];
+   [super flagsChanged:e];
 }
 @end
 

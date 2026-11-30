@@ -51,6 +51,11 @@
  *  - a right-click anywhere in the editor selects its window, and makes the app active where it is not
  *  - every machine's title: its own icon, plain until a held step locks one of its knobs, then
  *    amber with the count after the name
+ *  - A, S and D are REC, ERASE while held and CLR LOCKS, by the keys' place, with KEYBOARD CAPTURE: what the buttons do, through
+ *    the window's event path; REC, key or button, held longer than a tap is on until it is let go; ERASE ends when its key and the mouse are both up, and whatever keeps the key's release
+ *    from coming (Cmd, the focus, capture, the menu, hiding) ends it; nothing to clear is no undo step; a pin on its way or a typed
+ *    value keeps them out
+ *  - while its window has the keys the editor has a frame; the letters and KEYBOARD CAPTURE's ON are bright while a key would reach it
  *  - REC: while the host plays, a knob turned, scrolled, typed into or reset locks the nearest step and not the
  *    parameter, one held down, or being scrolled, locks every step that comes; a trackpad's scroll and a wheel's do and
  *    look as a drag does, clock by clock; ERASE takes trigs and locks away; a pass is one undo
@@ -151,6 +156,17 @@ static const clap_host_t plain = {CLAP_VERSION_INIT, NULL, "plain", "", "", "1",
 
 static const clap_host_t bitwig = {CLAP_VERSION_INIT, NULL, "Bitwig Studio", "", "", "6.1", host_ext, host_cb, host_cb, host_cb};
 /* Bitwig's window closes later, as its delegate tells the rest of Bitwig */
+/* a window that has the keys when told so, and counts what its editor passes on */
+static BOOL keyed;
+@interface KeyWin : NSWindow
+@property int downs, ups, flags;
+@end
+@implementation KeyWin
+- (BOOL)isKeyWindow { return keyed; }
+- (void)keyDown:(NSEvent *)e { (void)e; ++_downs; }
+- (void)keyUp:(NSEvent *)e { (void)e; ++_ups; }
+- (void)flagsChanged:(NSEvent *)e { (void)e; ++_flags; }
+@end
 @interface CloseCounter : NSObject <NSWindowDelegate>
 @property int asked;
 @property BOOL destroy;
@@ -4014,7 +4030,7 @@ int main(int argc, char **argv) {
       int c[3];
       stop();
       pump();
-      pixel(rx - 15, ry, c);
+      pixel(rx - 10, 326, c);
       CHECK(c[0] < 60, "REC off: %d", c[0]);
       pixel(1136.5, ry, c);
       CHECK(c[0] - c[1] < 40, "REC off's edge: %d %d", c[0], c[1]);
@@ -4023,26 +4039,439 @@ int main(int argc, char **argv) {
       CHECK(redrawn(rx, ry) && redrawn(ex, ry), "armed redraws");
       pixel(1136.5, ry, c);
       CHECK(c[0] - c[1] > 80, "armed's edge: %d %d", c[0], c[1]);
-      pixel(rx - 15, ry, c);
+      pixel(rx - 10, 326, c);
       CHECK(c[0] < 60, "armed is not filled: %d", c[0]);
       for (int step = 0; step < 8; ++step) {
          ndirty = 0;
          clocks(step ? 6 : 1);
          CHECK(redrawn(rx, ry) == !(step & 1), "step %d: REC redrawn %d", step, redrawn(rx, ry));
-         pixel(rx - 15, ry, c);   /* it redraws everything */
+         pixel(rx - 10, 326, c);   /* it redraws everything */
          CHECK((c[0] > 150) == !(step & 2), "step %d: REC %d", step, c[0]);
       }
-      pixel(ex - 17, ry, c);
+      pixel(ex - 10, 326, c);
       CHECK(c[0] < 60, "ERASE not pressed: %d", c[0]);
       pump(); ndirty = 0;
       mouse(DOWN, ex, ry, 0, 1);
       pump();
       CHECK(redrawn(ex, ry), "ERASE redraws");
-      pixel(ex - 17, ry, c);
+      pixel(ex - 10, 326, c);
       CHECK(c[0] > 150, "ERASE pressed: %d", c[0]);
       mouse(UP, ex, ry, 0, 1);
       stop();
       P->on_main_thread(P);
+      P->stop_processing(P);
+      P->deactivate(P);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+   }
+   /* the keys of REC, ERASE and CLR LOCKS, and how the focus shows */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the keys");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "keys gui");
+      KeyWin *kw = [[KeyWin alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W = kw;
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P) && P->activate(P, 44100, 1, 512) && P->start_processing(P), "keys parent/show");
+      V = W.contentView.subviews.firstObject;
+      MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
+      enum { A = 0, SS = 1, D = 2, KEY1 = 18, KEY2 = 19 };
+      const NSEventType DOWN = NSEventTypeLeftMouseDown, DRAG = NSEventTypeLeftMouseDragged, UP = NSEventTypeLeftMouseUp;
+      const NSEventModifierFlags cmd = NSEventModifierFlagCommand, ctrl = NSEventModifierFlagControl, opt = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
+      const CGFloat rx = 1152, ex = 1191.5, ry = 333, cx = 1174, cy = 359, bx = kx(2, 0), by = ky(0), ky0 = 12 + 53 * 6 + 29;
+      void (^send)(NSEventType, int, NSEventModifierFlags, BOOL) = ^(NSEventType t, int code, NSEventModifierFlags m, BOOL again) {
+         [W sendEvent:[NSEvent keyEventWithType:t location:NSZeroPoint modifierFlags:m timestamp:0 windowNumber:W.windowNumber context:nil   /* an inactive app passes none on */
+                                         characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:again keyCode:(unsigned short)code]];
+      };
+      void (^down)(int) = ^(int code) { send(NSEventTypeKeyDown, code, 0, NO); pump(); };
+      void (^up)(int) = ^(int code) { send(NSEventTypeKeyUp, code, 0, NO); pump(); };
+      void (^press)(int) = ^(int code) { down(code); up(code); };
+      BOOL (^armed)(void) = ^BOOL { return atomic_load(&ui->rec); };
+      BOOL (^erasing)(void) = ^BOOL { return atomic_load(&ui->erase); };
+      __block int64_t now = -1;
+      void (^clocks)(int) = ^(int n) { for (; n > 0; --n) { ++now; process(NULL, (now + 0.3) / 24.0, true); } pump(); };
+      void (^clean)(void) = ^{ undoSteps = undoCancels = begins = ends = values = rescans = dirties = 0; undoName[0] = 0; kw.downs = kw.ups = kw.flags = 0; };
+      keyed = YES;
+      pump();
+
+      /* A is REC, by its place, with Shift too; a repeat is nothing; with Cmd, Ctrl or Option it is the host's */
+      clean();
+      down(A);
+      CHECK(armed() && !kw.downs, "A does not arm");
+      send(NSEventTypeKeyDown, A, 0, YES);
+      CHECK(armed() && !kw.downs, "a repeat of A");
+      up(A);
+      CHECK(armed() && !kw.ups, "A let go");
+      send(NSEventTypeKeyDown, A, shift, NO);
+      CHECK(!armed(), "Shift and A");
+      for (int m = 0; m < 3; ++m)
+         for (int k = 0; k < 3; ++k) {
+            clean();
+            send(NSEventTypeKeyDown, k, m == 0 ? cmd : m == 1 ? ctrl : opt, NO);
+            CHECK(!armed() && !erasing() && !undoSteps && (!m || kw.downs == 1), "key %d with modifier %d: %d passed on", k, m, kw.downs);
+         }
+      clean();
+      press(49);
+      CHECK(kw.downs == 1 && kw.ups == 1 && !armed(), "Space is the host's: %d %d", kw.downs, kw.ups);
+
+      /* S is ERASE while held, with REC on */
+      clean();
+      down(SS);
+      CHECK(!erasing() && !kw.downs, "S with REC off");
+      press(A);
+      CHECK(armed() && !erasing(), "armed with S held already");
+      send(NSEventTypeKeyDown, SS, 0, YES);
+      CHECK(!erasing(), "a repeat of S");
+      up(SS);
+      down(SS);
+      CHECK(erasing(), "S does not erase");
+      send(NSEventTypeKeyDown, SS, 0, YES);
+      CHECK(erasing(), "a repeat of S ends it");
+      up(SS);
+      CHECK(!erasing() && !kw.ups, "S let go");
+      /* the key and the button: both up ends it */
+      down(SS); mouse(DOWN, ex, ry, 0, 1); up(SS);
+      CHECK(erasing(), "S let go, the button down");
+      mouse(UP, ex, ry, 0, 1);
+      CHECK(!erasing(), "both up");
+      mouse(DOWN, ex, ry, 0, 1); down(SS); mouse(UP, ex, ry, 0, 1);
+      CHECK(erasing(), "the button up, S held");
+      up(SS);
+      CHECK(!erasing(), "both up again");
+      down(SS); press(D);
+      CHECK(erasing(), "another key's release ends ERASE");
+      up(SS);
+      mouse(DOWN, ex, ry, 0, 1);
+      [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:W];
+      CHECK(erasing(), "the button is down, whoever has the keys");
+      mouse(UP, ex, ry, 0, 1);
+      CHECK(!erasing(), "the button is up");
+      down(SS); drag(bx, by, -20); click(700, 200);
+      CHECK(erasing(), "another control's release ends ERASE");
+      up(SS);
+      /* what keeps its release from coming lets it go, and a key held too */
+      for (int k = 0; k < 6; ++k) {
+         if (!armed()) press(A);
+         down(KEY1); down(SS);
+         CHECK(erasing() && [[V valueForKey:@"_heldKey"] intValue] == 1, "held, %d", k);
+         clean();
+         if (k == 0) { send(NSEventTypeFlagsChanged, 55, cmd, NO); CHECK(kw.flags == 1, "Cmd is not passed on"); }
+         if (k == 1) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:W];
+         if (k == 2) click(1288, ky0);
+         if (k == 3) g->hide(P);
+         if (k == 4) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowWillCloseNotification object:W];
+         if (k == 5) {
+            Method mp = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+            __block int state = -1;
+            IMP was = method_setImplementation(mp, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *v) { (void)m; (void)it; (void)o; (void)v; state = erasing(); return YES; }));
+            click(200, 7);
+            method_setImplementation(mp, was);
+            CHECK(!state, "ERASE while the menu is open: %d", state);
+         }
+         CHECK(!erasing() && ![[V valueForKey:@"_heldKey"] intValue], "case %d leaves a key held: ERASE %d, trig %d", k, erasing(), [[V valueForKey:@"_heldKey"] intValue]);
+         if (k == 2) click(1288, ky0);
+         if (k == 3) {   /* at once, before anything is drawn: S is still down, but was let go */
+            g->show(P);
+            send(NSEventTypeKeyDown, A, 0, NO);
+            mouse(DOWN, ex, ry, 0, 1); mouse(UP, ex, ry, 0, 1);
+            CHECK(armed() && !erasing(), "hidden with S down, it erases when shown again");
+         }
+         pump();
+         up(SS); up(KEY1);
+         CHECK(!erasing() && !(trigs() & 1), "case %d: its release does something", k);
+      }
+      for (int k = 0; k < 3; ++k) {   /* other modifiers do not: the release comes with them */
+         if (!armed()) press(A);
+         down(KEY1); down(SS);
+         send(NSEventTypeFlagsChanged, 56, k == 0 ? shift : k == 1 ? ctrl : opt, NO);
+         CHECK(erasing() && [[V valueForKey:@"_heldKey"] intValue] == 1, "modifier %d ends the holds", k);
+         send(NSEventTypeKeyUp, SS, k == 0 ? shift : k == 1 ? ctrl : opt, NO);
+         CHECK(!erasing(), "S let go with modifier %d", k);
+         [V setValue:@0 forKey:@"_heldKey"];
+      }
+      /* REC ends it, and it stays ended when REC comes back with the key down */
+      down(SS);
+      press(A);
+      CHECK(!armed() && !erasing(), "REC off with S down");
+      press(A);
+      CHECK(armed() && !erasing(), "REC on again with S down");
+      mouse(DOWN, ex, ry, 0, 1); mouse(UP, ex, ry, 0, 1);
+      CHECK(!erasing(), "S, pressed before REC was on, erases after a click");
+      up(SS);
+      /* it erases: steps that come while S is down, one undo step */
+      press(A);
+      CHECK(!armed(), "off");
+      for (int t = 0; t < 8; ++t) click(padx(t), PADY);
+      CHECK((trigs() & 255) == 255, "trigs to erase");
+      now = -1;
+      clocks(1);
+      press(A);
+      clocks(5);
+      clean();
+      down(SS);
+      clocks(12);
+      up(SS);
+      clocks(12);
+      press(A);
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Record") && __builtin_popcountll(trigs() & 255) == 6, "erased by key: %llx, %d steps, %s", trigs() & 255, undoSteps, undoName);
+      process(NULL, 0, false);
+      P->on_main_thread(P);
+
+      /* held longer than a tap, REC is on until it is let go: by its key and by the button, whatever ends the hold */
+      void (^held)(void) = ^{ [NSThread sleepForTimeInterval:0.27]; pump(); };
+      for (int by = 0; by < 2; ++by) {
+         void (^pressRec)(void) = ^{ if (by) mouse(DOWN, rx, ry, 0, 1); else send(NSEventTypeKeyDown, A, 0, NO); pump(); };
+         void (^letGo)(void) = ^{ if (by) mouse(UP, rx, ry, 0, 1); else send(NSEventTypeKeyUp, A, 0, NO); pump(); };
+         pressRec(); letGo();
+         CHECK(armed(), "a tap leaves it on, %d", by);
+         held();
+         CHECK(armed(), "a tap ends by itself, %d", by);
+         pressRec();
+         CHECK(!armed(), "a press turns it off, %d", by);
+         held(); letGo();
+         CHECK(!armed(), "a long press that turned it off, %d", by);
+         pressRec(); held();
+         CHECK(armed(), "held, %d", by);
+         if (!by) { send(NSEventTypeKeyDown, A, 0, YES); CHECK(armed(), "a repeat while held"); }
+         letGo();
+         CHECK(!armed(), "let go after a hold, %d", by);
+         letGo();
+         CHECK(!armed(), "let go again, %d", by);
+         /* the other one's release is not its own */
+         pressRec(); held();
+         if (by) send(NSEventTypeKeyUp, A, 0, NO); else { mouse(DOWN, 700, 275, 0, 1); mouse(UP, 700, 275, 0, 1); }
+         CHECK(armed(), "another release ends it, %d", by);
+         letGo();
+         CHECK(!armed(), "its own, %d", by);
+         /* turned off and on again by the other while it is held: it is the other's now */
+         pressRec(); held();
+         if (by) press(A); else { mouse(DOWN, rx, ry, 0, 1); mouse(UP, rx, ry, 0, 1); pump(); }
+         CHECK(!armed(), "turned off while held, %d", by);
+         if (by) { send(NSEventTypeKeyDown, A, 0, NO); send(NSEventTypeKeyUp, A, 0, NO); } else { mouse(DOWN, rx, ry, 0, 1); mouse(UP, rx, ry, 0, 1); }
+         CHECK(armed(), "turned on again, %d", by);
+         held(); letGo();
+         CHECK(armed(), "the first one's release ends what the other began, %d", by);
+         pressRec(); letGo();
+         CHECK(!armed(), "off, %d", by);
+      }
+      /* whatever keeps the key's release from coming lets it go: after a hold it is off, after a tap it stays on */
+      for (int k = 0; k < 5; ++k)
+         for (int tapped = 0; tapped < 2; ++tapped) {
+            down(A);
+            if (!tapped) held();
+            if (k == 0) send(NSEventTypeFlagsChanged, 55, cmd, NO);
+            if (k == 1) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:W];
+            if (k == 2) click(1288, ky0);
+            if (k == 3) g->hide(P);
+            if (k == 4) {
+               Method mp = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+               IMP was = method_setImplementation(mp, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *v) { (void)m; (void)it; (void)o; (void)v; return YES; }));
+               click(200, 7);
+               method_setImplementation(mp, was);
+            }
+            CHECK(armed() == (tapped && k != 3), "case %d, %s: REC is %d", k, tapped ? "a tap" : "held", armed());
+            if (k == 2) click(1288, ky0);
+            if (k == 3) g->show(P);
+            held();
+            up(A);
+            CHECK(armed() == (tapped && k != 3), "case %d, %s: its release, later, makes REC %d", k, tapped ? "a tap" : "held", armed());
+            if (armed()) press(A);
+         }
+      /* the host's stop ends it, and the release then does nothing to a REC turned on meanwhile */
+      process(NULL, 0.01, true);
+      down(A); held();
+      process(NULL, 0, false);
+      pump();
+      P->on_main_thread(P);
+      CHECK(!armed(), "the host's stop");
+      mouse(DOWN, rx, ry, 0, 1); mouse(UP, rx, ry, 0, 1);
+      up(A);
+      CHECK(armed(), "the key let go after the host's stop");
+      press(A);
+      /* the button is down, whoever has the keys */
+      mouse(DOWN, rx, ry, 0, 1); held();
+      [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:W];
+      CHECK(armed(), "the focus lost with the button down");
+      mouse(UP, rx, ry, 0, 1);
+      CHECK(!armed(), "the button let go");
+      /* the mouse let go while a pin is loose */
+      mouse(DOWN, rx, ry, 0, 1); held();
+      right(983, 22);
+      CHECK([[V valueForKey:@"_pin"] intValue] == 0, "a pin with REC held");
+      mouse(UP, rx, ry, 0, 1);
+      CHECK(!armed(), "let go with a pin loose");
+      right(983, 22);
+      press(A);
+      mouse(DOWN, ex, ry, 0, 1); right(983, 22); mouse(UP, ex, ry, 0, 1);
+      CHECK(!erasing() && armed(), "ERASE let go with a pin loose");
+      right(983, 22);
+      press(A);
+      /* a hold: what is turned while it lasts is recorded, as one undo step, and the knob is the kit's again after it */
+      now = -1;
+      clocks(1);
+      clean();
+      down(A); held();
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      const int was = heard(0, P_FILT);
+      CHECK(was >= 0 && !undoSteps, "recorded while held: %d", was);
+      up(A);
+      CHECK(!armed() && undoSteps == 1 && !strcmp(undoName, "Record"), "let go: %d steps, %s", undoSteps, undoName);
+      const double kit = val(P_FILT);
+      mouse(DRAG, bx, by - 40, 0, 1);
+      clocks(12);
+      CHECK(heard(0, P_FILT) == was && val(P_FILT) == kit, "the drag went on after it");
+      mouse(UP, bx, by - 40, 0, 1);
+      drag(bx, by, -10);
+      flush();
+      CHECK(val(P_FILT) != kit && heard(0, P_FILT) == was, "the kit's again");
+      /* with ERASE: letting REC go ends that too */
+      down(A); held(); down(SS);
+      CHECK(erasing(), "held both");
+      up(A);
+      CHECK(!armed() && !erasing(), "A let go first");
+      up(SS);
+      process(NULL, 0, false);
+      P->on_main_thread(P);
+      right(padx(0), PADY); press(D); right(padx(0), PADY);
+      setp(P_FILT, 0);
+      flush();
+
+      /* D is CLR LOCKS: of the steps held by key, mouse or latch; one named step, and the held keys were no taps */
+      for (int how = 0; how < 3; ++how)
+         for (int button = 0; button < 2; ++button) {
+            if (how == 1 && button) continue;   /* one mouse */
+            right(padx(3), PADY); drag(bx, by, -20); right(padx(3), PADY);
+            right(padx(5), PADY); drag(bx, by, -20); right(padx(5), PADY);
+            CHECK(lockv(3, P_FILT) >= 0 && lockv(5, P_FILT) >= 0, "locks to clear");
+            const uint64_t t0 = trigs();
+            clean();
+            if (button) click(cx, cy); else press(D);
+            CHECK(!undoSteps && lockv(3, P_FILT) >= 0, "nothing held: %d steps", undoSteps);
+            if (how == 0) down(21); else if (how == 1) mouse(DOWN, padx(3), PADY, 0, 1); else right(padx(3), PADY);
+            clean();
+            if (button) click(cx, cy); else press(D);
+            CHECK(undoSteps == 1 && !strcmp(undoName, "Clear Locks") && lockv(3, P_FILT) == -1 && lockv(5, P_FILT) >= 0, "held %d, button %d: %d steps, %s", how, button, undoSteps, undoName);
+            clean();
+            if (button) click(cx, cy); else { press(D); send(NSEventTypeKeyDown, D, 0, YES); }
+            CHECK(!undoSteps, "nothing left to clear is %d steps", undoSteps);
+            if (how == 0) up(21); else if (how == 1) mouse(UP, padx(3), PADY, 0, 1); else right(padx(3), PADY);
+            CHECK(trigs() == t0 && !undoSteps, "letting go was a tap: %llx, %llx", trigs(), t0);
+            down(21);   /* a held step with nothing to clear is no tap either */
+            if (button) click(cx, cy); else press(D);
+            up(21);
+            CHECK(trigs() == t0 && !undoSteps, "a step with no locks: a tap");
+         }
+      /* in the middle of a lock's drag: the drag goes on and writes it again, all one undo step */
+      down(21);
+      clean();
+      mouse(DOWN, bx, by, 0, 1);
+      mouse(DRAG, bx, by - 20, 0, 1);
+      CHECK(lockv(3, P_FILT) >= 0, "dragged");
+      press(D);
+      CHECK(lockv(3, P_FILT) == -1 && !undoSteps, "cleared under the drag: %d steps", undoSteps);
+      mouse(DRAG, bx, by - 40, 0, 1);
+      CHECK(lockv(3, P_FILT) >= 0, "the drag goes on");
+      mouse(UP, bx, by - 40, 0, 1);
+      up(21);
+      pump();
+      CHECK(undoSteps == 1 && !undoOpen, "%d steps", undoSteps);
+
+      /* off, or with a pin on its way, or a value being typed, they are not these keys */
+      click(1288, ky0);
+      clean();
+      press(A); press(D);
+      CHECK(!armed() && kw.downs == 2 && kw.ups == 2, "with capture off: %d %d passed on", kw.downs, kw.ups);
+      for (int k = 0; k < 2; ++k) {   /* even if it is given them */
+         NSEvent *e = [NSEvent keyEventWithType:k ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                     characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:A];
+         if (k) [V keyUp:e]; else [V keyDown:e];
+      }
+      CHECK(!armed() && kw.downs == 3 && kw.ups == 3, "with capture off, given the keys");
+      click(1288, ky0);
+      right(983, 22);
+      CHECK([[V valueForKey:@"_pin"] intValue] == 0, "a pin");
+      clean();
+      press(A); press(SS); down(21);
+      CHECK(!armed() && !erasing() && [[V valueForKey:@"_pin"] intValue] >= -1, "keys while a pin is on its way");
+      up(21);
+      while ([[V valueForKey:@"_pin"] intValue] >= 0) right(983, 22);
+      dbl(kx(1, 6), ky(6) + 37);
+      CHECK([W.firstResponder isKindOfClass:NSTextView.class], "a value is typed");
+      clean();
+      press(A); press(D);
+      CHECK(!armed() && !undoSteps, "typed letters are keys");
+      [V performSelector:NSSelectorFromString(@"closeField:") withObject:nil];
+      pump();
+
+      /* the focus: a frame while the window has the keys, capture on or off */
+      int c[3];
+      const NSPoint edges[4] = {{0, 200}, {MT_GUI_W - 1, 200}, {700, 0}, {700, MT_GUI_H - 1}};
+      int (^edge)(NSPoint) = ^int(NSPoint p) {   /* the point right and below of p */
+         const NSRect r = NSMakeRect(p.x, p.y, 1, 1);
+         [V setNeedsDisplay:YES];
+         NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:r];
+         [V cacheDisplayInRect:r toBitmapImageRep:rep];
+         return rep.bitmapData[(rep.pixelsHigh / 2) * rep.bytesPerRow + (rep.pixelsWide / 2) * rep.bitsPerPixel / 8];
+      };
+      const NSRect capture = NSMakeRect(1224, 12 + 53 * 6 + 17, 128, 24);
+      for (int k = 0; k < 8; ++k) {
+         const BOOL key = k & 1, on = (k & 2) != 0, typing = (k & 4) != 0;
+         if (typing && !key) continue;
+         keyed = key;
+         if ([[V valueForKey:@"_keys"] boolValue] != on) click(1288, ky0);
+         if (typing) dbl(kx(1, 6), ky(6) + 37);
+         pump();
+         for (int e = 0; e < 4; ++e) {
+            const int lit = edge(edges[e]);
+            CHECK((lit > 80) == key, "key %d, capture %d: edge %d is %d", key, on, e, lit);
+         }
+         pixel(NSMidX(capture) - 40, NSMidY(capture), c);
+         CHECK((c[0] > 150) == (key && on), "key %d, capture %d: ON is %d", key, on, c[0]);
+         const int letter = brightIn(NSMakeRect(padx(0) - 8, PADY - 8, 16, 16));
+         CHECK((letter > 10) == (key && on), "key %d, capture %d: the trig's letter %d", key, on, letter);
+         for (int b = 0; b < 2; ++b) {   /* A's and D's: no brighter than the buttons' names, but brighter than without */
+            int px = 0;
+            const NSRect at0 = b ? NSMakeRect(1200, 352, 8, 14) : NSMakeRect(1158, 327, 8, 12);
+            [V setNeedsDisplay:YES];
+            NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:at0];
+            [V cacheDisplayInRect:at0 toBitmapImageRep:rep];
+            for (NSInteger y = 0; y < rep.pixelsHigh; ++y) for (NSInteger x = 0; x < rep.pixelsWide; ++x) px = MAX(px, (rep.bitmapData + y * rep.bytesPerRow + x * rep.bitsPerPixel / 8)[1]);
+            CHECK((px > 100) == (key && on) && px > 35, "key %d, capture %d: the letter on %s is %d", key, on, b ? "CLR LOCKS" : "REC", px);
+         }
+         if (!typing) shot(dir, key ? on ? "24_focus" : "24_focus_capture_off" : on ? "24_no_focus" : "24_no_focus_capture_off");
+         if (typing) [V performSelector:NSSelectorFromString(@"closeField:") withObject:nil];
+         pump();
+      }
+      /* it follows the focus by itself, and redraws once */
+      if (![[V valueForKey:@"_keys"] boolValue]) click(1288, ky0);
+      __block int redraws = 0;
+      Method md = class_getInstanceMethod(V.class, @selector(setNeedsDisplay:));
+      void (*real)(id, SEL, BOOL) = (void *)method_getImplementation(md);
+      class_replaceMethod(V.class, @selector(setNeedsDisplay:), imp_implementationWithBlock(^(id v, BOOL on) { redraws += on && v == V; real(v, @selector(setNeedsDisplay:), on); }), "v@:B");
+      for (int k = 0; k < 3; ++k) {
+         keyed = k & 1;
+         redraws = 0;
+         pump(); pump(); pump();
+         CHECK(redraws == 1, "focus %d: redrawn %d times", keyed, redraws);
+         redraws = 0;
+         pump();
+         CHECK(!redraws, "redrawn with the focus as it was");
+      }
+      class_replaceMethod(V.class, @selector(setNeedsDisplay:), (IMP)real, "v@:B");
+      /* another view of the window has the keys: the letters are dim, Esc is still the editor's */
+      keyed = YES;
+      [W makeFirstResponder:nil];
+      pump();
+      CHECK(edge(edges[0]) > 80, "the frame: %d", edge(edges[0]));
+      pixel(NSMidX(capture) - 40, NSMidY(capture), c);
+      CHECK(c[0] < 80, "ON with the keys elsewhere: %d", c[0]);
+      keyed = NO;
       P->stop_processing(P);
       P->deactivate(P);
       g->destroy(P);

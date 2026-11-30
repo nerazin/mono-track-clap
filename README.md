@@ -83,6 +83,9 @@ The top-left corner shows, faintly, the name, the version and the commit the
 build came from, such as `Mono Track 0.8.0 (ff94ab5)`. A `+` after the commit marks a build with
 uncommitted changes.
 
+While its window has the focus, the editor has a thin light frame, and Esc is the editor's. The letters on the trigs and on REC, ERASE and
+CLR LOCKS, and KEYBOARD CAPTURE's ON, are bright only while a key would really reach the editor. With capture on and the focus elsewhere, ON is an outline.
+
 The window resizes from 0.5x to 2x, keeping its shape, by any edge or corner: an edge follows the pointer,
 a corner goes as near to it as the shape allows, and the edges that are not dragged stay where they are. With ⌥ it grows and
 shrinks around its centre instead; ⇧ changes nothing, except that a corner goes the shorter of the two ways. Bitwig
@@ -171,11 +174,11 @@ filter envelope and the LFOs, and ends locks.
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
 | Click a knob while holding | Lock it at its value, or remove its lock |
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
-| **CLR LOCKS** | Remove all locks from the held steps |
-| **REC** | Live recording: see below. |
-| **ERASE** (held, while REC is on) | Take the trig and all the locks off every step the playhead comes to. |
+| **CLR LOCKS**, or the `D` key | Remove all locks from the held steps |
+| **REC**, or the `A` key | Live recording: see below. A press turns it on or off. Held down for longer than 0.25 s, it is on only until it is let go. |
+| **ERASE**, or the `S` key (held, while REC is on) | Take the trig and all the locks off every step the playhead comes to. |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
-| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. |
+| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. `A`, `S` and `D` under them are REC, ERASE and CLR LOCKS. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. What a key holds (a trig, ERASE, REC) ends when Cmd goes down, since macOS does not report releases while it is. |
 | **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else let go of a selected page, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **REC** is the unit's LIVE RECORDING, for locks. While it is on and the host plays:
@@ -573,7 +576,7 @@ round trip; and the effects: their ports, defaults and latency, that each passes
 with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMOD's
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
-in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path, and
+in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
 opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can and checks that a scroll records as a drag does,
 and reads and types the LFO cycles and DTIM's echo. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
