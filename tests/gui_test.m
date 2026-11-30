@@ -11,6 +11,7 @@
  *  - a drag is one gesture; a drag cut short by closing still ends its gesture
  *  - a modulated knob keeps its needle at the base; turning a stepped knob shows no modulation
  *  - a MIDI note draws a line under its step, which fades
+ *  - a scroll up turns clockwise and raises, natural scrolling or not, by a wheel, by fingers and as they glide
  *  - a scroll or drag belongs to the trigs held when it began: momentum after a key
  *    is released moves neither the kit value nor the lock
  *  - CPY and PST under a selected trig copy its trig and all its locks
@@ -343,9 +344,12 @@ static int blue(NSRect r) {
       }
    return n;
 }
-/* A trackpad or wheel event. phase: 1 began, 2 changed, 4 ended, 128 may begin. momentum: 1 begin, 2 continue, 3 end. */
+/* Natural scrolling: macOS gives the other sign and says so, at least on the fingers' and the wheel's own moves. */
+static BOOL natural, naturalGlide = YES;
+/* A trackpad or wheel event, dy what the fingers or the wheel do, up positive. phase: 1 began, 2 changed, 4 ended, 128 may begin. momentum: 1 begin, 2 continue, 3 end. */
 static void scroll(CGFloat x, CGFloat y, int dy, int phase, int momentum, BOOL trackpad) {
-   CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, dy);
+   CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, natural ? -dy : dy);
+   CGEventSetIntegerValueField(ev, 137, natural && dy && (!momentum || naturalGlide));   /* isDirectionInvertedFromDevice; it has no public name */
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventIsContinuous, trackpad);
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventScrollPhase, phase);
    CGEventSetIntegerValueField(ev, kCGScrollWheelEventMomentumPhase, momentum);
@@ -884,6 +888,42 @@ int main(int argc, char **argv) {
       P->stop_processing(P);
       P->deactivate(P);
    }
+
+   /* up turns clockwise, natural scrolling or not: by a wheel and by fingers, their glide too, a knob, a slider and LEN */
+   for (int k = 0; k < 2 * 2 * 2 * 3; ++k) {
+      const BOOL trackpad = (k & 1) != 0;
+      const int what = k / 8, dir = k & 4 ? -1 : 1;
+      natural = NO;
+      dbl(960, 359);
+      for (int n = 0; n < 40 && length() > 8; ++n) scroll(960, 359, -16, 0, 0, NO);   /* on page 1 whatever comes: a longer pattern would fill page 2 */
+      CHECK(length() == 8, "scrolled down to %d steps", length());
+      natural = (k & 2) != 0;
+      const CGFloat x = what == 0 ? kx(1, 5) : what == 1 ? 1288 : 960, y = what == 0 ? ky(5) : what == 1 ? 12 + 24 : 359;
+      double (^now)(void) = ^double { return what == 0 ? val(P_AMP + 5) : what == 1 ? val(P_LEVEL) : length(); };
+      setp(P_AMP + 5, 64); setp(P_LEVEL, 64);
+      const int far = what < 2 ? 20 : trackpad ? 3 : 1;   /* a notch is 8 points */
+      double at0 = now();
+      for (int i = 0; i < 12; ++i) scroll(x, y, far * dir, !trackpad ? 0 : i ? 2 : 1, 0, trackpad);
+      CHECK((now() - at0) * dir > 0.9, "%s %s, natural %d, control %d: %g -> %g", trackpad ? "fingers" : "a wheel", dir > 0 ? "up" : "down", natural, what, at0, now());
+      if (trackpad)
+         for (int glide = 0; glide < 2; ++glide) {   /* whether or not the glide's events say it */
+            naturalGlide = glide;
+            scroll(x, y, 0, 4, 0, YES);
+            at0 = now();
+            for (int i = 0; i < 8; ++i) scroll(x, y, far * dir, 0, i ? 2 : 1, YES);
+            CHECK((now() - at0) * dir > 0.9, "a glide %s, natural %d, control %d, said so %d: %g -> %g", dir > 0 ? "up" : "down", natural, what, glide, at0, now());
+            scroll(x, y, 0, 0, 3, YES);
+         }
+      naturalGlide = YES;
+      [NSThread sleepForTimeInterval:0.3];
+      pump();
+      flush();
+   }
+   dbl(960, 359);
+   CHECK(length() == 16, "16 steps");
+   setp(P_AMP + 5, 64); setp(P_LEVEL, 100);
+   flush();
+   natural = NO;
 
    /* a scroll belongs to the trigs held when it began */
    click(NSMidX(keysRow), NSMidY(keysRow));
@@ -3369,6 +3409,7 @@ int main(int argc, char **argv) {
       V = W.contentView.subviews.firstObject;
       MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
       if (poly) setp(P_POLY, 1);
+      natural = poly;   /* recorded the same */
       flush();
       CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
       enum { BASE = P_FILT, VOL = P_AMP + 5, MULT = P_LFO + 4, SPD = P_LFO + 5 };

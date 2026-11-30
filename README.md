@@ -162,6 +162,9 @@ a ratio (3/2, 1/8), Hz, or on SPD and DTIM a length (1/4, 1/8T, 250 ms). Enter o
 text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. A double-click elsewhere on a knob resets it.
 
+A scroll turns the knob, slider or LEN under the pointer. Up, by a wheel or two fingers, is clockwise and more, whatever macOS's
+natural scrolling is set to. A tool that inverts the wheel by itself may turn it round.
+
 **Trigs** run on the host's transport, one per sixteenth note at 1X, and follow
 its position. Notes come only from MIDI: a trig plays no note. It restarts the
 filter envelope and the LFOs, and ends locks.
@@ -577,7 +580,7 @@ with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMO
 sidechain and POLY. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can and checks that a scroll records as a drag does,
+opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
 and reads and types the LFO cycles and DTIM's echo. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. All three also pass

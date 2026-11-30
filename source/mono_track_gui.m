@@ -34,7 +34,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_13_1
+#define MTEditorView MonoTrackEditorView_0_13_2
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -268,7 +268,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
    int _dragCtl, _dragId;
-   BOOL _dragMoved, _dragGesture, _dragRec, _scrollIsLock, _scrollRec, _scrollDead, _scrollTouch;
+   BOOL _dragMoved, _dragGesture, _dragRec, _scrollIsLock, _scrollRec, _scrollDead, _scrollTouch, _scrollFlip;
    int _recValue;                        /* what a knob turned while recording locked last */
    unsigned _dragHeld, _scrollHeld;      /* the trigs held when this twist began */
    int _flashCtl;
@@ -1843,7 +1843,15 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (lround(_lenValue) != [self length]) mt_ui_set_length(_p, (int)lround(_lenValue));
    [self tick:nil];
 }
+/* How far the fingers or the wheel went, up positive: macOS inverts it for natural scrolling, which a knob does not follow.
+ * The glide goes on as the fingers went, whatever its own events say. */
+- (double)scrolled:(NSEvent *)e {
+   const double dy = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 8);
+   if (dy && e.momentumPhase == NSEventPhaseNone) _scrollFlip = e.directionInvertedFromDevice;
+   return _scrollFlip ? -dy : dy;
+}
 - (void)scrollWheel:(NSEvent *)e {
+   const double px = [self scrolled:e];
    _scrollTouch = (e.phase & (NSEventPhaseBegan | NSEventPhaseStationary | NSEventPhaseChanged)) != 0;
    if (_pin >= 0) return;
    const NSTimeInterval now = CACurrentMediaTime();
@@ -1862,7 +1870,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self checkHolds];
    const int i = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
    if (i >= 0 && _c[i].kind == C_LEN) {
-      [self moveLength:e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 8) * 62 / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1)];
+      [self moveLength:px * 62 / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1)];
       return;
    }
    if (_scrollDead || _dragRec) return;   /* one knob is held at a time */
@@ -1870,7 +1878,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const int ident = [self paramOf:&_c[i]];
    if (mt_ui_unused(_p, ident)) return;
    const clap_param_info_t *info = &_info[ident];
-   const double px = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 8);
    const double delta = px * (info->max_value - info->min_value) / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
    if (delta == 0) return;         /* a gesture's begin and end events carry none */
    const BOOL lockEdit = [self held] && ident < UI_LOCKS;
