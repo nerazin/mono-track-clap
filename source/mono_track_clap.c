@@ -88,7 +88,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.15.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.16.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -792,9 +792,11 @@ static void texts_changed(Plugin *s) {
 /* A parameter was set to x: another's text may come from it. */
 static void text_follows(Plugin *s, int id, double was, double x) {
    if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
-   else if (x != was)
-      for (int k = 0; k < 8; ++k)
-         if (id < 8 && mu_kind(s->machine, k) && mu_beside(mu_kind(s->machine, k)) == id) atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
+   else if (x == was) return;
+   else if (id == P_LPKEY || id == P_HPKEY) texts_changed(s);   /* WDTH's and BASE's: in Hz or to the note */
+   else
+      for (int k = 0; k < P_EFX; ++k)
+         if (mu_kind(s->machine, k) && mu_beside(mu_kind(s->machine, k)) == id) atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
 }
 
 static void event(Plugin *s, const clap_event_header_t *h) {
@@ -862,7 +864,7 @@ static void ui_flush(Plugin *s, const clap_output_events_t *out) {
    }
 }
 
-/* The tempo and bar the cycles and the echo are written by. SPD's and DTIM's texts change with the bar, and with the
+/* The tempo and bar the cycles, the echo, HOLD and PORT are written by. Their texts change with the bar, and with the
  * tempo only while one reads in Hz or ms. */
 static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    const bool sig = tr && (tr->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) && tr->tsig_num && tr->tsig_denom;
@@ -874,6 +876,10 @@ static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    for (int l = 0; l < 3; ++l) {
       const double whole = lfo_cycle((int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
       changed |= cycle_hz(whole, bpm) >= LFO_HZ || cycle_hz(whole, bpm_was) >= LFO_HZ;
+   }
+   for (int k = 0; k < 2; ++k) {
+      const double whole = mu_value(k ? MU_PORT : MU_HOLD, knob_word(value(s, k ? P_AMP + W_PORT : P_AMP + W_HOLD)), 0);
+      changed |= whole > 0 && (echo_ms(whole, bpm) < ECHO_MS || echo_ms(whole, bpm_was) < ECHO_MS);
    }
    if (changed) texts_changed(s);
 }
@@ -1149,14 +1155,27 @@ static void number_text(int m, int id, double v, char *out, uint32_t cap) {
    if (bipolar(m, id)) signed_text(out, cap, "%+.1f", v - 64);
    else snprintf(out, cap, "%.1f", v);
 }
-/* An FX machine's knob, and what it does at the value that reads so. */
-static void unit_text(int m, int id, double v, double by, char *out, uint32_t cap) {
-   const MuKind kind = mu_kind(m, id);
+/* What a knob's value is in: BASE's and WDTH's are to the note while the filter follows it. */
+static MuKind kind_of(const Plugin *s, int id) {
+   const MuKind kind = mu_kind(s->machine, id);
+   return kind == MU_BASE && value(s, P_HPKEY) >= 0.5 ? MU_BASE_KEY : kind == MU_WDTH && value(s, P_LPKEY) >= 0.5 ? MU_WDTH_KEY : kind;
+}
+static void real_text(const Plugin *s, MuKind kind, double x, char *out, uint32_t cap) {
+   if (mu_unit(kind) != MU_NOTE) { mu_text(kind, x, out, cap); return; }
+   const double ms = echo_ms(x, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   if (!(x > 0)) snprintf(out, cap, kind == MU_HOLD ? "none" : "off");
+   else if (ms < ECHO_MS) snprintf(out, cap, "%.1f ms", ms);
+   else note_text(s, x, false, out, cap);
+}
+/* A knob, and what it does at the value that reads so. */
+static void unit_text(const Plugin *s, int id, double v, double by, char *out, uint32_t cap) {
+   const MuKind kind = kind_of(s, id);
    double x = lrint(clamp(v, 0, 127) * 10) / 10.0;
-   if (mu_cut(kind) && knob_word(x) >> 16 > knob_word(v) >> 16) x -= 0.1;   /* 63.96 plays as 63 and reads 63.9 */
+   const int step = mu_step(kind, knob_word(v)), reads = mu_step(kind, knob_word(x));
+   x += step < reads ? -0.1 : step > reads ? 0.1 : 0;   /* 63.96 plays as 63 and reads 63.9 */
    char n[32], t[32];
-   number_text(m, id, x, n, sizeof n);
-   mu_text(kind, mu_value(kind, knob_word(x), knob_word(by)), t, sizeof t);
+   number_text(s->machine, id, x, n, sizeof n);
+   real_text(s, kind, mu_value(kind, knob_word(x), knob_word(by)), t, sizeof t);
    snprintf(out, cap, "%s (%s)", n, t);
 }
 /* by: the value of the parameter beside() names. */
@@ -1196,7 +1215,7 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
    } else if (id == P_BEND) snprintf(out, cap, "%s", range_name[(int)lrint(clamp(v, 0, 7))]);
    else if (id == P_MTUNE) snprintf(out, cap, "%.1f Hz", lrint(clamp(v, 400, 499.9) * 10) / 10.0);
    else if (id == P_DTIM && !hide) echo_text(s, v, out, cap);
-   else if (mu_kind(m, id) && !hide) unit_text(m, id, v, by, out, cap);
+   else if (mu_kind(m, id) && !hide) unit_text(s, id, v, by, out, cap);
    else number_text(m, id, v, out, cap);
 }
 static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *out, uint32_t cap) {
@@ -1228,8 +1247,12 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
    const bool spd = list_field(id) == L_SPD;
    if (precise(m, id)) {
       double whole;
-      if (mu_kind(m, id)) {
-         if (mu_typed(mu_kind(m, id), text, knob_word(by), v)) return true;
+      const MuKind kind = kind_of(s, id);
+      if (kind && mu_unit(kind) == MU_NOTE) {
+         if (!strcasecmp(text, kind == MU_HOLD ? "none" : "off")) { *v = 0; return true; }
+         if (cycle_typed(s, text, &whole)) return mu_find(kind, whole, 0, v);
+      } else if (kind) {
+         if (mu_typed(kind, text, knob_word(by), v)) return true;
       } else if (cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
          const double k = spd ? 128.0 / whole / (1 << (int)lrint(by)) : 256 * whole;
          if (!(k >= 0.5 && (spd ? k <= 128 : k < 128.5))) return false;

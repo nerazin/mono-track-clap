@@ -306,6 +306,208 @@ static int units(void) {
    return units_bad;
 }
 
+/* ---- AMP and FILT ------------------------------------------------------------ */
+
+/* A whole THRU track, its AMP held open: the level of a sine, and what goes into the clipper (the AMP reads those words). */
+static MonoTrack whole;
+static double track_sine(int32_t w[MT_WORDS], double hz, double level, int settle, int n, double *clip) {
+   mt_reset(&whole, MT_THRU, w[W_PITCH]);
+   whole.amp.stage = 1;
+   whole.amp.level = MF_ONE;
+   whole.level = 0;
+   double s = 0, c = 0, sum = 0;
+   for (int b = 0; b < settle + n; ++b) {
+      int32_t out[2][MT_FRAMES];
+      for (int i = 0; i < MT_FRAMES; ++i) whole.in[0][i] = whole.in[1][i] = (int32_t)lrint(level * 8388607 * sin(2 * M_PI * hz / 44100 * (b * MT_FRAMES + i)));
+      whole.amp.stage = 1;
+      whole.amp.held = 0;
+      whole.amp.level = MF_ONE;
+      if (clip) {   /* the filter alone, for the words into its clipper */
+         int32_t x[2][MT_FRAMES], low[2][MT_FRAMES], hp, lp;
+         mt_fx(&whole, w + W_SYN, 0, x);
+         mt_positions(w, 0, 0, &hp, &lp);
+         mt_filter(&whole, w, hp, lp, x, low, NULL, NULL);
+         if (b >= settle) for (int i = 0; i < 12; ++i) sum += pow(low[0][4 + i] / 8388608.0, 2);
+         continue;
+      }
+      mt_block(&whole, w, out);
+      if (b < settle) continue;
+      for (int i = 0; i < MT_FRAMES; ++i) {
+         const double a = 2 * M_PI * hz / 44100 * (b * MT_FRAMES + i);
+         s += out[0][i] / 8388608.0 * sin(a);
+         c += out[0][i] / 8388608.0 * cos(a);
+      }
+   }
+   if (clip) *clip = sqrt(sum / (n * 12.0));
+   return 2 * hypot(s, c) / (n * MT_FRAMES) / level;
+}
+static void track_words(int32_t w[MT_WORDS]) {   /* an effect's defaults, tracking off */
+   static const int knob[24] = {0, 0, 127, 127, 64, 64, 64, 0, 0, 127, 0, 0, 0, 32, 64, 64, 64, 63, 0, 64, 64, 28, 0, 127};
+   memset(w, 0, MT_WORDS * sizeof *w);
+   for (int i = 0; i < 24; ++i) w[i] = knob[i] << 16;
+   w[W_PMOD] = 64 << 16;
+   w[W_LEVEL] = 100 << 16;
+   w[W_TICK] = 2880;
+   w[W_RECIP] = 0x800000 / 2880;
+   w[W_ROUTE] = 1 | MT_INP_AB;
+   w[W_SYN + 7] = 64 << 16;
+}
+/* The frequency around which the filter's peak lies: the level's maximum, between the points tried. */
+static double peak_hz(int32_t w[MT_WORDS], double about) {
+   double best = 0, at = 0, side[3] = {0, 0, 0}, l[41];
+   for (int i = 0; i <= 40; ++i) {
+      l[i] = track_sine(w, about * exp2((i - 20) / 120.0), 0.002, 1500, 500, NULL);
+      if (l[i] > best) { best = l[i]; at = i; }
+   }
+   const int k = (int)at;
+   if (k < 1 || k > 39) return 0;
+   for (int i = 0; i < 3; ++i) side[i] = log(l[k - 1 + i]);
+   return about * exp2((k - 20 + 0.5 * (side[0] - side[2]) / (side[0] - 2 * side[1] + side[2])) / 120.0);
+}
+
+static void amp_filt(void) {
+   static MfAmp e;
+   int32_t g[2][MF_FRAMES], w[MT_WORDS];
+   /* ATK, DEC, REL and HOLD: blocks of the envelope itself, at fractions of a knob too */
+   for (int k = 0; k < 127 * 4 + 1; ++k) {
+      const int32_t word = k << 14;
+      int32_t amp[8] = {word, 0, word, word, 64 << 16, 127 << 16, 64 << 16, 0};
+      memset(&e, 0, sizeof e);
+      long n = 1;
+      for (mf_amp(&e, 1, amp, 2912, g); e.stage == 0; ++n) mf_amp(&e, 0, amp, 2912, g);
+      near_to("AMP ATK", k, n * 16 / 44.1, mu_value(MU_ATK, word, 0), 1e-6);
+      for (int rel = 0; rel < 2; ++rel) {
+         if (k % 8 > 1) continue;   /* the long ones are minutes */
+         e.stage = rel ? 3 : 2;
+         e.level = MF_ONE;
+         const double want = mu_value(MU_ADEC, word, 0);
+         for (n = 0; e.level > MF_ONE / 1000 && n < 400000; ++n) mf_amp(&e, 0, amp, 2912, g);
+         if (isinf(want)) near_to("AMP DEC holds", k, e.level, MF_ONE, 0);
+         else near_to("AMP DEC", 1000 * rel + k, n * 16 / 44.1, want, 1.1 * 16 / 44.1 + 0.002 * want);
+      }
+      MonoTrack *t = &whole;
+      memset(t, 0, sizeof *t);
+      memset(w, 0, sizeof w);
+      w[W_FATK] = w[W_FDEC] = word;
+      w[W_FTRIG] = 1;
+      n = 1;
+      for (mt_filter_env(t, w), w[W_FTRIG] = 0; t->fstage == 0; ++n) mt_filter_env(t, w);
+      near_to("FILT ATK", k, n * 16 / 44.1, mu_value(MU_ATK, word, 0), 1e-6);
+      const double want = mu_value(MU_FDEC, word, 0);
+      for (n = 0; t->fenv > 0 && n < 200000; ++n) mt_filter_env(t, w);
+      if (isinf(want)) near_to("FILT DEC holds", k, t->fenv, MF_ONE, 0);
+      else near_to("FILT DEC", k, n * 16 / 44.1, want, 1e-6);
+   }
+   for (int bpm = 40; bpm <= 280; bpm += 80)
+      for (int k = 0; k <= 127 * 2; ++k) {
+         const int32_t amp[8] = {0, k << 15, 127 << 16, 0, 0, 0, 0, 0}, recip = 0x800000 / (24 * bpm);
+         memset(&e, 0, sizeof e);
+         for (mf_amp(&e, 1, amp, recip, g); e.stage == 0;) mf_amp(&e, 0, amp, recip, g);
+         long n = 0;
+         for (; e.stage == 1; ++n) mf_amp(&e, 0, amp, recip, g);
+         const double want = mu_value(MU_HOLD, k << 15, 0) * 240 / bpm * 44100 / 16;
+         near_to("HOLD", 1000 * bpm + k, want ? n + 1 : n - 1, want, 1.9 + 0.002 * want);   /* it counts from 1, and cuts the steps of 1.9 blocks off */
+      }
+   /* PORT: blocks from one note to another, however far, up or down, at any tempo */
+   static const int notes[4][2] = {{60, 72}, {36, 96}, {72, 71}, {100, 40}};
+   for (int bpm = 60; bpm <= 240; bpm += 60)
+      for (int j = 0; j < 4; ++j)
+         for (int k = 0; k < 128; k += 3 - (k == 126)) {
+            MfPitch p;
+            const int32_t to = (notes[j][1] << 11) / 12;
+            mf_pitch_reset(&p, (notes[j][0] << 11) / 12);
+            long n = 0;
+            do { mf_pitch(&p, to, 64 << 16, k << 16 | 0xc000, 24 * bpm, 64 << 16, 0); ++n; } while (p.start != p.target && n < 300000);
+            const double want = mu_value(MU_PORT, k << 16 | 0xc000, 0) * 240 / bpm * 44100 / 16;
+            if (!k) { near_to("PORT 0", j, n, 2, 0); near_to("PORT 0 has no length", j, want, 0, 0); }
+            else near_to("PORT", 1000 * bpm + 10 * k + j, n, want, 1.1 + 0.012 * want);
+         }
+   /* VOL and LEVEL on the track's output; DIST's levels into the filter and into the clipper */
+   track_words(w);
+   double full[2];
+   for (int j = 0; j < 2; ++j) {
+      const int at = j ? W_LEVEL : W_VOL;
+      const int32_t was = w[at];
+      w[at] = 0x7fffff;
+      full[j] = track_sine(w, 1000, 0.02, 60, 60, NULL);
+      for (int k = 16; k < 128; k += 16 - (k == 112)) {
+         w[at] = k << 16;
+         near_to(j ? "LEVEL" : "VOL", k, 20 * log10(track_sine(w, 1000, 0.02, 60, 60, NULL) / full[j]), mu_value(MU_VOL, w[at], 0), 0.02);
+      }
+      w[at] = was;
+   }
+   double centre;
+   track_sine(w, 1000, 0.002, 60, 100, &centre);
+   for (int k = 8; k < 128; k += 8 - (k == 120)) {
+      double clip;
+      w[W_DIST] = k << 16;
+      track_sine(w, 1000, k < 40 ? 0.5 : 0.002, 60, 100, &clip);
+      near_to("DIST", k, 20 * log10(clip / centre / (k < 40 ? 250 : 1)), mu_value(MU_DIST, w[W_DIST], 0), 0.06);
+   }
+   w[W_DIST] = 64 << 16;
+   /* BOFS and WOFS: how far the envelope at full moves the two positions */
+   for (int k = 0; k < 128; ++k) {
+      int32_t a[2], b[2];
+      w[W_BASE] = 40 << 16; w[W_WDTH] = 40 << 16;
+      for (int which = 0; which < 2; ++which) {
+         w[W_BOFS] = w[W_WOFS] = 64 << 16;
+         mt_positions(w, 0, 0, &a[0], &a[1]);
+         w[which ? W_WOFS : W_BOFS] = k << 16;
+         mt_positions(w, MF_ONE, 0, &b[0], &b[1]);
+         const double want = mu_value(MU_OFS, k << 16, 0);
+         if (a[which] + want * 128 < 0x6f0 && a[which] + want * 128 > 0) near_to(which ? "WOFS" : "BOFS", k, (b[which] - a[which]) / 128.0, want, 0.02);
+      }
+   }
+   /* BASE and WDTH: where each filter's peak is, with its Q up and the other out of the way; with the tracking on, against the
+    * note's own frequency, whatever the note */
+   track_words(w);
+   for (int k = 60; k <= 104; k += 11) {   /* below, the high-pass's peak is broad */
+      w[W_BASE] = k << 16; w[W_HPQ] = 120 << 16;
+      near_to("BASE", k, peak_hz(w, mu_value(MU_BASE, w[W_BASE], 0)) / mu_value(MU_BASE, w[W_BASE], 0), 1, 0.01);
+   }
+   track_words(w);
+   for (int k = 40; k <= 100; k += 12) {
+      w[W_BASE] = (k / 4) << 16; w[W_WDTH] = (k - k / 4) << 16; w[W_LPQ] = 120 << 16;
+      const double hz = mu_value(MU_WDTH, w[W_WDTH], w[W_BASE]);
+      near_to("WDTH", k, peak_hz(w, hz) / hz, 1, 0.01);
+   }
+   for (int note = 36; note <= 72; note += 12)
+      for (int k = 0; k < 2; ++k) {
+         const double hz = 440 * exp2((note - 69) / 12.0);
+         track_words(w);
+         w[W_PITCH] = (note << 11) / 12;
+         w[W_ROUTE] |= k ? MT_HP_KEY : MT_LP_KEY;
+         if (k) { w[W_BASE] = 40 << 16; w[W_HPQ] = 120 << 16; }
+         else { w[W_WDTH] = 45 << 16; w[W_LPQ] = 120 << 16; }
+         const double times = k ? mu_value(MU_BASE_KEY, w[W_BASE], 0) : mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]);
+         near_to(k ? "BASE to the note" : "WDTH to the note", note, peak_hz(w, hz * times) / (hz * times), 1, 0.012);
+      }
+   for (int k = 0; k <= 127 * 4; ++k) {   /* the positions themselves, at every quarter of a knob */
+      int32_t hp, lp;
+      track_words(w);
+      w[W_BASE] = k << 14; w[W_WDTH] = (k * 37 % 509) << 14;
+      mt_positions(w, 0, 0, &hp, &lp);
+      near_to("BASE's position", k, mu_value(MU_BASE_KEY, w[W_BASE], 0), exp2(hp / 128.0 - 1), 1e-9);
+      near_to("BASE in Hz", k, mu_value(MU_BASE, w[W_BASE], 0), mc_omega(hp < 0 ? 0 : hp > 0x63f ? 0x63f : hp) * 44100 / M_PI, 1e-6);
+      if (lp < 0x63f) near_to("WDTH's position", k, mu_value(MU_WDTH, w[W_WDTH], w[W_BASE]), mc_omega(lp) * 44100 / M_PI, 1e-6);
+      if (lp > 0 && lp < 0x63f - 21) near_to("WDTH's position to the note", k, mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]), exp2(lp / 128.0 - 1), 1e-9);
+   }
+   /* open: a low-pass at its top, on the lowest note too */
+   near_to("WDTH open", 0, mu_value(MU_WDTH, 127 << 16, 0), INFINITY, 0);
+   for (int key = 0; key < 2; ++key) {
+      int k = 127;
+      while (isinf(mu_value(key ? MU_WDTH_KEY : MU_WDTH, k << 16, 0))) --k;
+      int32_t hp, lp, below;
+      track_words(w);
+      w[W_ROUTE] |= key ? MT_LP_KEY : 0;
+      w[W_WDTH] = (k + 1) << 16;
+      mt_positions(w, 0, key ? 341 : 0, &hp, &lp);   /* note 0 */
+      w[W_WDTH] = k << 16;
+      mt_positions(w, 0, key ? 341 : 0, &hp, &below);
+      if (!(lp >= 0x63f && below < 0x63f)) near_to("WDTH open from", k + 1, lp, 0x63f, 0);
+   }
+}
+
 int main(void) {
    mt_tables();
    int bad = 0;
@@ -392,6 +594,8 @@ int main(void) {
          }
       }
    bad |= units();
-   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the FX machines do what their texts say");
+   amp_filt();
+   bad |= units_bad;
+   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the knobs do what their texts say");
    return bad;
 }

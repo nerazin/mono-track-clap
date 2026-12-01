@@ -20,6 +20,8 @@
  *  - DTIM's has the echo's distance, of DTIM rounded as the delay does; a typed one picks the nearest DTIM
  *  - the FX machines' knobs have what they do in Hz, ms, dB and so on (test_core measures that it is true); such a
  *    text typed picks the nearest value; the host hears of DEP's when DEL moves; the setting hides them all
+ *  - AMP, FILT and LEVEL likewise on every machine: HOLD and PORT by the host's tempo and bar, WDTH from BASE, BASE and
+ *    WDTH in Hz or, with the key tracking, to the note
  *  - state round trip, rejected bad states, parameter text round trip, states of
  *    0.1.0, 0.2.0 and 0.4 (16 steps), 0.5 and 0.6 to 0.8.3 (no editor size)
  *  - the editor's size in the state: kept, fitted, and left out of presets
@@ -468,7 +470,7 @@ int main(int argc, char **argv) {
          set_params(c, (Set[]){{LFO + 4, 0}}, 1);
          CHECK(pc->text_to_value(c, LFO + 5, "2 bars", &v) && v == 85, "2 bars of 3/4: %g", v);
          /* other parameters do not read notes as cycles */
-         CHECK(pc->text_to_value(c, AMP, "1/4", &v) && v == 0.25, "AMP ATK typed 1/4: %g", v);
+         CHECK(pc->text_to_value(c, FILT + 2, "1/4", &v) && v == 0.25, "HPQ typed 1/4: %g", v);
          CHECK(pc->text_to_value(c, LFO + 6, "1/4", &v) && v == 0.25, "INTL typed 1/4: %g", v);
          /* the host is told when the text changes by itself, and only then */
          CHECK(at_tempo(c, 120, 4, 4) == 1, "the bar changed");
@@ -604,13 +606,13 @@ int main(int argc, char **argv) {
             }
             e->destroy(e);
          }
-         for (int m = 0; m < 15; ++m) {   /* no other SYN, AMP, FILT, EFX knob has one but DTIM */
+         for (int m = 0; m < 15; ++m) {   /* every one of SYN, AMP, FILT and EFX: which have one */
             const clap_plugin_t *e = create(m);
             const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
             for (int id = 0; id < LFO; ++id) {
                CHECK(pe->value_to_text(e, id, 20, t, sizeof t), "text");
                const bool ens = m == 4 && id < 3;
-               for (int k = 0; k <= 1270 && m >= FX0 && id < 8; ++k) {   /* three digits, also where they round up */
+               for (int k = 0; k <= 1270 && ((m >= FX0 && id < 8) || (m == 0 && id >= AMP && id < EFX)); ++k) {   /* three digits, also where they round up */
                   static const char *const four[] = {"(10.00 ", "(100.0 m", "(100.0 H", "(1000 m", "(1000 H", "(10.00:"};
                   char u[CLAP_NAME_SIZE];
                   CHECK(pe->value_to_text(e, id, k / 10.0, u, sizeof u), "text");
@@ -618,7 +620,8 @@ int main(int argc, char **argv) {
                   if (pm) memmove(pm, pm + 2, strlen(pm + 2) + 1);
                   for (int n = 0; n < 6; ++n) CHECK(!strstr(u, four[n]), "machine %d knob %d: '%s'", m, id, u);
                }
-               CHECK(ens || !strchr(t, '(') == !(id == DTIM || (m >= FX0 && id < 8 && has[m - FX0][id])), "machine %d knob %d: '%s'", m, id, t);
+               const bool amp_filt = id >= AMP && id < EFX && id != AMP + 6 && id != FILT + 2 && id != FILT + 3;   /* all but PAN, HPQ, LPQ */
+               CHECK(ens || !strchr(t, '(') == !(id == DTIM || amp_filt || (m >= FX0 && id < 8 && has[m - FX0][id])), "machine %d knob %d: '%s'", m, id, t);
             }
             e->destroy(e);
          }
@@ -683,7 +686,7 @@ int main(int argc, char **argv) {
             asked = 0;
             for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
             CHECK(asked == 1, "the move after it: %d", asked);
-            set_params(e, (Set[]){{0, 49}, {1, 3}, {2, 9}, {7, 20}, {AMP, 2}, {FILT, 2}}, 6);   /* and nothing else is one */
+            set_params(e, (Set[]){{0, 49}, {1, 3}, {2, 9}, {7, 20}, {AMP, 2}, {FILT + 2, 2}}, 6);   /* and nothing else is one */
             asked = 0;
             for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
             CHECK(!asked, "asked %d times for nothing", asked);
@@ -745,6 +748,136 @@ int main(int argc, char **argv) {
          CHECK(!unlink(settings), "unlink");
          const clap_plugin_t *shown = create(0);
          shown->destroy(shown);
+      }
+      /* AMP, FILT and LEVEL in real units, the same on every machine: 0, 32, 64, 96 and 127 */
+      {
+#define X "\xc3\x97"
+         static const struct { int id; const char *off[5], *on[5]; } unit[] = {   /* without and with the key tracking */
+            {AMP, {"0.73 ms", "10.5 ms", "152 ms", "2.21 s", "30.1 s"}, {0}},
+            {AMP + 1, {"none", "1/4", "1/2", "3/4", "≈0.99 bars"}, {0}},
+            {AMP + 2, {"23.2 ms", "200 ms", "1.71 s", "14.2 s", "holds"}, {0}},
+            {AMP + 3, {"23.2 ms", "200 ms", "1.71 s", "14.2 s", "holds"}, {0}},
+            {AMP + 4, {M "86.1 dB", M "42.9 dB", "0.0 dB", "+24.2 dB", "+35.5 dB"}, {0}},
+            {AMP + 5, {M "\xe2\x88\x9e dB", M "24.1 dB", M "12.0 dB", M "5.0 dB", M "0.1 dB"}, {0}},
+            {AMP + 7, {"off", "17.3 ms", "≈1/8T " M "2%", "≈3/4 +4%", "≈6.76 bars"}, {0}},
+            {FILT, {"3.64 Hz", "29.1 Hz", "466 Hz", "7.46 kHz", "21.0 kHz"}, {X "0.25", X "4.00", X "64.0", X "1024", X "8192"}},
+            {FILT + 1, {"3.64 Hz", "29.1 Hz", "466 Hz", "7.46 kHz", "open"}, {X "0.25", X "4.00", X "64.0", X "1024", "open"}},   /* BASE 0 */
+            {FILT + 4, {"0.73 ms", "10.5 ms", "152 ms", "2.21 s", "30.1 s"}, {0}},
+            {FILT + 5, {"23.2 ms", "142 ms", "862 ms", "5.26 s", "holds"}, {0}},
+            {FILT + 6, {M "14.0 oct", M "3.50 oct", "0 oct", "+3.50 oct", "+13.6 oct"}, {0}},
+            {FILT + 7, {M "14.0 oct", M "3.50 oct", "0 oct", "+3.50 oct", "+13.6 oct"}, {0}},
+            {LEVEL, {M "\xe2\x88\x9e dB", M "24.1 dB", M "12.0 dB", M "5.0 dB", M "0.1 dB"}, {0}},
+         };
+         static const double at[5] = {0, 32, 64, 96, 127};
+         double v;
+         for (int m = 0; m < 15; ++m) {
+            const clap_plugin_t *e = create(m);
+            const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+            for (int key = 0; key < 2; ++key) {
+               set_params(e, (Set[]){{LPKEY, key}, {HPKEY, key}}, 2);
+               for (unsigned i = 0; i < sizeof unit / sizeof unit[0]; ++i)
+                  for (int k = 0; k < 5; ++k) {
+                     const char *text = key && unit[i].on[0] ? unit[i].on[k] : unit[i].off[k];
+                     char want[64], back[CLAP_NAME_SIZE];
+                     const bool sign = unit[i].id == AMP + 4 || unit[i].id >= FILT + 6;
+                     const double n = at[k] - (sign && unit[i].id < LEVEL ? 64 : 0);
+                     snprintf(want, sizeof want, sign && unit[i].id < LEVEL && n ? "%+.1f (%s)" : "%.1f (%s)", n, text);
+                     CHECK(pe->value_to_text(e, unit[i].id, at[k], t, sizeof t) && !strcmp(t, want), "machine %d knob %d at %g, key %d: '%s', not '%s'", m, unit[i].id, at[k], key, t, want);
+                     if (strstr(text, "≈")) continue;   /* not typed back: it is not exact */
+                     CHECK(pe->text_to_value(e, unit[i].id, text, &v) && pe->value_to_text(e, unit[i].id, v, back, sizeof back) && strstr(back, text), "machine %d knob %d typed '%s': %g, '%s'", m, unit[i].id, text, v, back);
+                  }
+            }
+            /* each filter by its own switch; WDTH counts from BASE */
+            set_params(e, (Set[]){{LPKEY, 0}, {HPKEY, 1}, {FILT, 32}}, 3);
+            CHECK(pe->value_to_text(e, FILT, 32, t, sizeof t) && !strcmp(t, "32.0 (" X "4.00)") && pe->value_to_text(e, FILT + 1, 32, t, sizeof t) && !strcmp(t, "32.0 (466 Hz)"), "HPF alone: %s", t);
+            set_params(e, (Set[]){{LPKEY, 1}, {HPKEY, 0}}, 2);
+            CHECK(pe->value_to_text(e, FILT, 32, t, sizeof t) && !strcmp(t, "32.0 (29.1 Hz)") && pe->value_to_text(e, FILT + 1, 32, t, sizeof t) && !strcmp(t, "32.0 (" X "64.0)"), "LPF alone: %s", t);
+            e->destroy(e);
+         }
+         const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 5)->id);
+         const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+         CHECK(e->init(e) && e->activate(e, 48000, 1, 64) && e->start_processing(e), "start");
+         static const struct { int id, base, key; double v; const char *text; } between[] = {   /* how each rounds, and the ends of the filter */
+            {AMP, 0, 0, 63.9, "63.9 (140 ms)"}, {AMP, 0, 0, 63.96, "63.9 (140 ms)"}, {AMP, 0, 0, 64, "64.0 (152 ms)"}, {AMP, 0, 0, 64.9, "64.9 (152 ms)"}, {FILT + 4, 0, 0, 63.96, "63.9 (140 ms)"},
+            {AMP + 2, 0, 0, 63, "63.0 (1.60 s)"}, {AMP + 2, 0, 0, 63.04, "63.1 (1.71 s)"}, {AMP + 2, 0, 0, 63.1, "63.1 (1.71 s)"}, {AMP + 2, 0, 0, 64, "64.0 (1.71 s)"}, {AMP + 3, 0, 0, 126.2, "126.2 (holds)"}, {AMP + 2, 0, 0, 126, "126.0 (91.1 s)"},
+            {FILT + 5, 0, 0, 63.04, "63.1 (862 ms)"}, {FILT + 5, 0, 0, 63, "63.0 (816 ms)"}, {AMP + 7, 0, 0, 64.96, "64.9 (≈1/8T " M "2%)"}, {AMP + 7, 0, 0, 0.9, "0.9 (off)"}, {AMP + 7, 0, 0, 1, "1.0 (1.9 ms)"},
+            {AMP + 1, 0, 0, 0.9, "0.9 (none)"}, {AMP + 1, 0, 0, 1, "1.0 (15.6 ms)"}, {AMP + 1, 0, 0, 1.9, "1.9 (29.7 ms)"}, {AMP + 1, 0, 0, 2, "2.0 (1/64)"}, {AMP + 1, 0, 0, 48, "48.0 (3/8)"},
+            {FILT, 0, 0, 8, "8.0 (3.64 Hz)"}, {FILT, 0, 0, 9, "9.0 (3.97 Hz)"}, {FILT, 0, 0, 108, "108.0 (21.0 kHz)"}, {FILT, 0, 0, 48, "48.0 (117 Hz)"}, {FILT, 0, 1, 16, "16.0 (" X "1.00)"}, {FILT, 0, 1, 24, "24.0 (" X "2.00)"}, {FILT, 0, 1, 12, "12.0 (" X "0.71)"},
+            {FILT + 1, 0, 0, 107, "107.0 (19.3 kHz)"}, {FILT + 1, 0, 0, 108, "108.0 (open)"}, {FILT + 1, 60, 0, 47, "47.0 (19.3 kHz)"}, {FILT + 1, 60, 0, 48, "48.0 (open)"}, {FILT + 1, 0, 1, 106, "106.0 (" X "2435)"}, {FILT + 1, 0, 1, 107, "107.0 (open)"}, {FILT + 1, 127, 1, 0, "0.0 (open)"},
+            {AMP + 4, 0, 0, 63.9, "-0.1 (0.0 dB)"}, {AMP + 4, 0, 0, 63.7, "-0.3 (" M "0.3 dB)"}, {AMP + 4, 0, 0, 65, "+1.0 (+0.1 dB)"}, {AMP + 5, 0, 0, 100, "100.0 (" M "4.3 dB)"}, {FILT + 6, 0, 0, 65, "+1.0 (0 oct)"}, {FILT + 6, 0, 0, 66, "+2.0 (+0.01 oct)"}, {LEVEL, 0, 0, 100, "100.0 (" M "4.3 dB)"},
+         };
+         for (unsigned i = 0; i < sizeof between / sizeof between[0]; ++i) {
+            set_params(e, (Set[]){{FILT, between[i].base}, {LPKEY, between[i].key}, {HPKEY, between[i].key}}, 3);
+            CHECK(pe->value_to_text(e, between[i].id, between[i].v, t, sizeof t) && !strcmp(t, between[i].text), "knob %d at %g, BASE %d, key %d: '%s', not '%s'", between[i].id, between[i].v, between[i].base, between[i].key, t, between[i].text);
+         }
+         static const struct { int id, base, key; const char *typed; double v; } typed[] = {   /* -1: refused */
+            {AMP, 0, 0, "150 ms", 64}, {AMP, 0, 0, "2 s", 95}, {AMP, 0, 0, "0.73 ms", 0}, {AMP, 0, 0, "40 s", -1}, {AMP, 0, 0, "1/4", -1}, {AMP, 0, 0, "64", 64}, {AMP, 0, 0, "64 (x", 64}, {AMP, 0, 0, "64 x", -1},
+            {AMP + 2, 0, 0, "1.71 s", 64}, {AMP + 2, 0, 0, "200 ms", 32}, {AMP + 2, 0, 0, "holds", 127}, {AMP + 3, 0, 0, "Holds", 127}, {AMP + 2, 0, 0, "120 s", -1}, {AMP + 2, 0, 0, "off", -1},
+            {AMP + 1, 0, 0, "1/4", 32}, {AMP + 1, 0, 0, "1/8T", 10.7}, {AMP + 1, 0, 0, "3/8", 48}, {AMP + 1, 0, 0, "500 ms", 32}, {AMP + 1, 0, 0, "none", 0}, {AMP + 1, 0, 0, "1 bar", 127}, {AMP + 1, 0, 0, "2 bars", -1}, {AMP + 1, 0, 0, "1/256", -1}, {AMP + 1, 0, 0, "off", -1}, {AMP + 1, 0, 0, "32", 32},
+            {AMP + 7, 0, 0, "off", 0}, {AMP + 7, 0, 0, "1/4", 80}, {AMP + 7, 0, 0, "1 bar", 99}, {AMP + 7, 0, 0, "100 ms", 57}, {AMP + 7, 0, 0, "10 bars", -1}, {AMP + 7, 0, 0, "none", -1}, {AMP + 7, 0, 0, "1 ms", -1},
+            {AMP + 4, 0, 0, "-12 dB", 54.8}, {AMP + 4, 0, 0, "+24 dB", 95.7}, {AMP + 4, 0, 0, "0 dB", 64}, {AMP + 4, 0, 0, "40 dB", -1}, {AMP + 4, 0, 0, "12", 76}, {AMP + 5, 0, 0, "-6 dB", 90.6}, {AMP + 5, 0, 0, "-12 dB", 64}, {AMP + 5, 0, 0, "3 dB", -1}, {LEVEL, 0, 0, "-6 dB", 90.6}, {LEVEL, 0, 0, "100", 100},
+            {FILT, 0, 0, "466 Hz", 64}, {FILT, 0, 0, "1 kHz", 72.8}, {FILT, 0, 0, "1k", 72.8}, {FILT, 0, 0, "30 kHz", -1}, {FILT, 0, 0, "x2", -1}, {FILT, 0, 1, "x2", 24}, {FILT, 0, 1, "2x", 24}, {FILT, 0, 1, X "2", 24}, {FILT, 0, 1, "2" X, 24}, {FILT, 0, 1, "X0.5", 8}, {FILT, 0, 1, "12 st", 24}, {FILT, 0, 1, "-24 st", 0},
+            {FILT, 0, 1, "1 oct", 24}, {FILT, 0, 1, "0.1x", -1}, {FILT, 0, 1, "0.2x", -1}, {FILT, 0, 1, M "x2", -1}, {FILT, 0, 1, "x-2", -1}, {FILT, 0, 1, "466 Hz", -1}, {FILT, 0, 1, "x", -1}, {FILT, 0, 1, "x2x", -1}, {FILT, 0, 1, "2", 2}, {FILT, 0, 1, "64", 64},
+            {FILT + 1, 0, 0, "1 kHz", 72.8}, {FILT + 1, 32, 0, "1 kHz", 40.8}, {FILT + 1, 32, 0, "20 Hz", -1}, {FILT + 1, 0, 0, "open", 127}, {FILT + 1, 32, 1, "x16", 16}, {FILT + 1, 32, 1, "x2", -1}, {FILT + 1, 32, 1, "open", 127},
+            {FILT + 5, 0, 0, "862 ms", 64}, {FILT + 5, 0, 0, "holds", 127}, {FILT + 4, 0, 0, "152 ms", 64}, {FILT + 6, 0, 0, "-3.5 oct", 32}, {FILT + 6, 0, 0, "+3.5 oct", 96}, {FILT + 7, 0, 0, "12 st", 81.1}, {FILT + 7, 0, 0, "15 oct", -1}, {FILT + 7, 0, 0, "3.5", 67.5},
+            {AMP + 6, 0, 0, "0 dB", 64}, {FILT + 2, 0, 0, "5 x", 5},   /* PAN and HPQ: as ever */
+         };
+         for (unsigned i = 0; i < sizeof typed / sizeof typed[0]; ++i) {
+            set_params(e, (Set[]){{FILT, typed[i].base}, {LPKEY, typed[i].key}, {HPKEY, typed[i].key}}, 3);
+            v = -1;
+            const bool ok = pe->text_to_value(e, typed[i].id, typed[i].typed, &v);
+            CHECK(ok ? fabs(v - typed[i].v) < 1e-9 && !signbit(v) : typed[i].v == -1, "knob %d typed '%s', BASE %d, key %d: %g, not %g", typed[i].id, typed[i].typed, typed[i].base, typed[i].key, ok ? v : -1, typed[i].v);
+         }
+         /* the host hears of BASE's and WDTH's texts when a switch changes, and of WDTH's as BASE moves */
+         set_params(e, (Set[]){{FILT, 0}, {LPKEY, 1}, {HPKEY, 1}}, 3);
+         for (int i = 0; i < 400; ++i) at_tempo(e, 120, 4, 4);
+         for (int k = 0; k < 4; ++k) {
+            callbacks = text_rescans = 0;
+            set_params(e, (Set[]){{k & 1 ? HPKEY : LPKEY, k < 2 ? 0 : 1}}, 1);
+            CHECK(callbacks == 1, "a key switch changed a text: %d", callbacks);
+            e->on_main_thread(e);
+            CHECK(text_rescans == 1, "a rescan of the texts");
+         }
+         callbacks = 0;
+         set_params(e, (Set[]){{LPKEY, 1}, {HPKEY, 1}, {FILT, 0}, {FILT + 1, 5}, {FILT + 5, 5}, {AMP, 5}, {AMP + 1, 5}, {LEVEL, 5}, {BEND, 4}}, 9);
+         CHECK(!callbacks && at_tempo(e, 120, 4, 4) == 0, "no other's text");
+         set_params(e, (Set[]){{FILT, 9}}, 1);
+         CHECK(!callbacks && at_tempo(e, 120, 4, 4) == 1, "BASE moved WDTH");
+         int asked = 0;
+         for (int i = 0; i < 750; ++i) { set_params(e, (Set[]){{FILT, i % 100}}, 1); asked += at_tempo(e, 120, 4, 4); }
+         CHECK(asked >= 4 && asked <= 6, "asked %d times in a second", asked);
+         for (int i = 0; i < 400; ++i) at_tempo(e, 120, 4, 4);
+         /* HOLD and PORT in the host's bar, and under 30 ms in ms: the host hears of the tempo only then */
+         set_params(e, (Set[]){{AMP + 1, 64}, {AMP + 7, 64}}, 2);
+         at_tempo(e, 120, 4, 4);
+         CHECK(at_tempo(e, 140, 4, 4) == 0, "neither reads in ms");
+         CHECK(at_tempo(e, 140, 2, 4) == 1 && pe->value_to_text(e, AMP + 1, 64, t, sizeof t) && !strcmp(t, "64.0 (1 bar)"), "HOLD in 2/4: %s", t);
+         CHECK(at_tempo(e, 140, 4, 4) == 1, "and back");
+         for (int k = 0; k < 2; ++k) {
+            const int id = k ? AMP + 7 : AMP + 1;
+            set_params(e, (Set[]){{AMP + 1, 64}, {AMP + 7, 64}}, 2);
+            set_params(e, (Set[]){{id, k ? 32 : 2}}, 1);
+            CHECK(at_tempo(e, 60, 4, 4) == 1, "knob %d was in ms at 140", id);
+            CHECK(at_tempo(e, 200, 4, 4) == 1, "knob %d reads in ms", id);
+            CHECK(pe->value_to_text(e, (clap_id)id, k ? 32 : 2, t, sizeof t) && strstr(t, " ms)"), "knob %d at 200: %s", id, t);
+            CHECK(at_tempo(e, 210, 4, 4) == 1 && at_tempo(e, 210, 4, 4) == 0 && at_tempo(e, 60, 4, 4) == 1 && at_tempo(e, 50, 4, 4) == 0, "knob %d leaves ms", id);
+            at_tempo(e, 140, 4, 4);
+         }
+         set_params(e, (Set[]){{AMP + 1, 0}, {AMP + 7, 0}}, 2);
+         CHECK(at_tempo(e, 290, 4, 4) == 0 && at_tempo(e, 120, 4, 4) == 0, "no HOLD and no PORT have no tempo");
+         /* Hide Precise Values hides these too */
+         CHECK(!system(folder), "folder");
+         FILE *f = fopen(settings, "w");
+         CHECK(f && fputs("hide_precise 1\n", f) >= 0 && !fclose(f), "settings");
+         const clap_plugin_t *q = create(0);
+         q->destroy(q);
+         for (unsigned i = 0; i < sizeof unit / sizeof unit[0]; ++i)
+            CHECK(pe->value_to_text(e, unit[i].id, 64, t, sizeof t) && !strchr(t, '('), "hidden knob %d: %s", unit[i].id, t);
+         CHECK(pe->text_to_value(e, AMP, "152 ms", &v) && v == 64, "typed while hidden: %g", v);
+         CHECK(!unlink(settings), "unlink");
+         q = create(0);
+         q->destroy(q);
+         e->stop_processing(e); e->deactivate(e); e->destroy(e);
       }
       /* KIT ASSIGN: a cleared kit's rows, their names, and DEST read on its row's PAGE */
       {

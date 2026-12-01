@@ -109,7 +109,7 @@ Presets hold no size, where the host says that it is loading one, and undo does 
 0.8.4 does not load in an older version.
 
 The menu's last line, **Hide Precise Values**, leaves only the Monomachine's own numbers: it hides the LFOs' cycles (in their tabs
-too), DTIM's echo and the FX machines' values in real units, in the editor and in the host's own texts. ENS's intervals and the FM+ ratios are
+too), DTIM's echo and every value in real units, in the editor and in the host's own texts. ENS's intervals and the FM+ ratios are
 the unit's texts, so they stay. A typed unit is still understood. It is a setting of every instance, not of the project: kept in the same file
 as `hide_precise 1`, and followed at once by every editor in this process and within half a second by those in others. Versions before 0.14.0
 drop that line when they save a default size.
@@ -171,7 +171,7 @@ now, and a violet arc shows what the host's modulation adds.
 
 A knob's or slider's value lights up under the pointer. Double-click it to type
 a new value, in any form the knob reads: a number, a name (RND, AMP, VOL, 1OCT),
-a ratio (3/2, 1/8), Hz, on SPD and DTIM a length (1/4, 1/8T, 250 ms), or on an FX machine's knobs any unit they show (8 Hz, −20 dB, 2:1). Enter or a click elsewhere takes it, Esc drops it, and
+a ratio (3/2, 1/8), Hz, on SPD and DTIM a length (1/4, 1/8T, 250 ms), or any unit the knob shows (8 Hz, −20 dB, 2:1, ×2). Enter or a click elsewhere takes it, Esc drops it, and
 text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. A double-click elsewhere on a knob resets it.
 
@@ -454,8 +454,35 @@ The FX machines' knobs have what they do beside their number, in the host as `64
 - **No value:** MIX, EXT and WAVE, REVERB's DAMP (each delay line has its own corner) and PHASER's DEP.
 - As SPD's and DTIM's, in the editor they are of what sounds: a held step's lock, a sounding lock and the host's modulation count (DEL's on DEP too), but not an LFO.
 
+AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and its number:
+
+| Knob | Shows | 0 | 32 | 64 | 96 | 127 |
+|---|---|---:|---:|---:|---:|---:|
+| AMP ATK, FILT ATK | time to full, from nothing | 0.73 ms | 10.5 ms | 152 ms | 2.21 s | 30.1 s |
+| AMP HOLD | a note value: HOLD / 32 beats | none | 1/4 | 1/2 | 3/4 | ≈0.99 bars |
+| AMP DEC, REL | time to −60 dB | 23.2 ms | 200 ms | 1.71 s | 14.2 s | holds |
+| AMP DIST | dB: into the filter below the centre, into the clipper above | −86.1 | −42.9 | 0.0 | +24.2 | +35.5 |
+| AMP VOL, TRK LV | dB | −∞ | −24.1 | −12.0 | −5.0 | −0.1 |
+| AMP PORT | a note value, the same for any interval | off | 17.3 ms | ≈1/8T | ≈3/4 | ≈6.76 bars |
+| FILT BASE, HPF off | Hz: where the high-pass is | 3.64 | 29.1 | 466 | 7.46k | 21.0k |
+| FILT WDTH, LPF off | Hz: where the low-pass is, WDTH above BASE | 3.64 | 29.1 | 466 | 7.46k | open |
+| FILT BASE, HPF on | times the note's frequency | ×0.25 | ×4.00 | ×64.0 | ×1024 | ×8192 |
+| FILT WDTH, LPF on | the same | ×0.25 | ×4.00 | ×64.0 | ×1024 | open |
+| FILT DEC | time from full to nothing, in a straight line | 23.2 ms | 142 ms | 862 ms | 5.26 s | holds |
+| FILT BOFS, WOFS | octaves the envelope at full moves them | −14.0 | −3.50 | 0 | +3.50 | +13.6 |
+
+- **BASE and WDTH** read in Hz or to the note, each by its own switch, HPF and LPF in KEY SETUP. Eight steps are an octave. To the note, BASE 16 is the note itself,
+  24 the octave above, 32 its fourth harmonic. The envelope's BOFS and WOFS are not in them. WDTH's text follows BASE, its locks and modulation too.
+- **The filter goes from 3.64 Hz to 21 kHz**, so BASE 0 to 8 are one place without the tracking, and so is all from 108. WDTH reads `open` where the low-pass is at its top; with the tracking,
+  where it is on every note.
+- **HOLD and PORT** follow the host's tempo and bar as DTIM does, and read in ms under 30 ms. HOLD counts in blocks and comes up to 1 ms short.
+- **They round differently**, and the texts go by it: ATK and PORT are cut off to whole steps (63.9 is 63), both DECs and REL go up to the next (63.1 is 64).
+- **AMP DEC and REL**, measured: at 126 the sound is down by 60 dB after 91 s. The formula says 112, but the DSP cuts each step off to 24 bits.
+- **No value:** PAN, HPQ and LPQ.
+
 Typed, in the editor or the host, a value with its unit picks the knob's nearest tenth, or a whole value that reads the same: `8 Hz`, `1.2k`, `250 ms`, `-20 dB`, `35%`,
-`2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`. One out of reach is refused. A plain number is the knob's own. While a step is held it is that step's lock, a whole number.
+`2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`; on HOLD and PORT a length, as on DTIM (`1/8T`, `250 ms`); on BASE and WDTH to the note
+`x2`, `2x`, `12 st` or `1 oct`; on BOFS and WOFS `-3.5 oct` or `7 st`. One out of reach is refused. A plain number is the knob's own. While a step is held it is that step's lock, a whole number.
 
 LFO speed, HOLD, the portamento and the delay time all follow the host's tempo. The FX machines' own SPD does not.
 
@@ -645,11 +672,12 @@ before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
 opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
-and reads and types the LFO cycles, DTIM's echo and the FX machines' values, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
-those texts against the table above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
+and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
+those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. And it measures the FX machines' values on the machines: levels, LFO rates, echoes, sweeps, feedback,
-the threshold and ratio, ATK as heard, the gate's hold, the filters' −3 dB points and the notch, all from their sound or their LFOs; DYNAMIX's REL and REVERB's DEC from their coefficients. All three also pass
+the threshold and ratio, ATK as heard, the gate's hold, the filters' −3 dB points and the notch, all from their sound or their LFOs; DYNAMIX's REL and REVERB's DEC from their coefficients. So it does AMP's and FILT's: the envelopes' times, HOLD and PORT block by block, VOL, LEVEL and
+DIST as levels, and the filters' places by their peaks, with the key tracking on several notes. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

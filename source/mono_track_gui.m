@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_15_0
+#define MTEditorView MonoTrackEditorView_0_16_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -662,7 +662,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const double b = [self shown:ident], eff = [self effective:ident shown:b];
    char text[CLAP_NAME_SIZE];
    [self valueOf:c text:text];
+   char *unit = strstr(text, " (");   /* TRK LV's dB, smaller, before the number */
+   if (unit) { *unit = 0; unit += 2; unit[strlen(unit) - 1] = 0; }
    const BOOL hot = c - _c == _hover;
+   if (unit) drawText(unit, NSMakeRect(c->r.origin.x + 40, c->r.origin.y + 1, c->r.size.width - 40 - 37, 13), 8.5, NSFontWeightRegular, C(hot ? VALUE : MUTED, 1), NSTextAlignmentRight);
    drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, 68, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    drawText(text, NSMakeRect(c->r.origin.x + 44, c->r.origin.y, c->r.size.width - 44, 14), 10, NSFontWeightRegular, C(hot ? VALUE : TEXT, 1), NSTextAlignmentRight);
@@ -711,7 +714,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    size_t m = 0;
    for (const char *k = ratio ? ratio + 2 : ""; *k; ++k) m += (*k & 0xc0) != 0x80;   /* letters, not bytes: SPD's has signs of three */
    const BOOL small = ratio && mt_ui_precise(_p, [self paramOf:c]);
-   const CGFloat tw = cw * fmax(n, small ? (m - 1) * 0.85 : m);   /* a precise value's line is smaller, without the bracket */
+   const CGFloat tw = cw * (c->kind == C_SLIDER ? n : fmax(n, small ? (m - 1) * 0.85 : m));   /* a precise value's line is smaller, without the bracket */
    if (c->kind == C_SLIDER) return NSMakeRect(NSMaxX(c->r) - tw - 4, c->r.origin.y - 1, tw + 7, 16);
    const CGFloat w = fmin(tw + 8, c->r.size.width + 6);   /* no wider than a redraw of the knob */
    return NSMakeRect(NSMidX(c->r) - w / 2, c->r.origin.y + 79, w, small ? 26 : ratio ? 29 : 16);
@@ -1275,7 +1278,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
-      if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL; or it is hidden */
+      if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL, WDTH's from BASE and a switch; or it is hidden */
          char t[CLAP_NAME_SIZE];
          [self valueOf:c text:t];
          h = mixText(h, t);
