@@ -1,5 +1,6 @@
 /* Loads the built bundle, opens its editor in an off-screen window and drives it
- * with real AppKit events. usage: gui_test "build/Mono Track.clap" [snapshot-dir]
+ * with real AppKit events. usage: gui_test "build/Mono Track.clap" [snapshot-dir or "-" [part]]
+ * Its parts run side by side, each in a process of its own, and on a clock of their own: nothing sleeps.
  *  - trigs: a click toggles; a long press does not; right-click and ctrl-click
  *    latch a hold; a drag on a knob then writes a lock, not the kit value
  *  - a held step's locked knob has a faint dot at the stored value, which follows the host's changes
@@ -73,7 +74,12 @@
  *    drawn again soon after, and a font once had is never asked for again
  *  - a trig is one named step in the host's undo, a lock drag one step, and no change stays open */
 #import <Cocoa/Cocoa.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <mach/mach.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <objc/runtime.h>
 #include <stdio.h>
@@ -210,15 +216,42 @@ static NSView *V;
 static NSRect dirty[256];
 static int ndirty;
 static void (*invalidate)(id, SEL, NSRect);
-static void recordInvalidate(id self, SEL s, NSRect r) { if (ndirty < 256) dirty[ndirty++] = r; invalidate(self, s, r); }
+/* What the checks look at they draw into a bitmap. Only two parts let macOS draw the window too, which nobody sees: it takes most of the time. */
+static BOOL drawsLayer;
+static void recordInvalidate(id self, SEL s, NSRect r) { if (ndirty < 256) dirty[ndirty++] = r; if (drawsLayer) invalidate(self, s, r); }
 static BOOL redrawn(CGFloat x, CGFloat y) {
    for (int i = 0; i < ndirty; ++i)
       if (NSPointInRect(NSMakePoint(x, y), dirty[i])) return YES;
    return NO;
 }
+/* The editor's clock is the test's: it stands but for what the test lets pass, so nothing waits and no check depends on how busy
+ * the machine is. It takes the place of CACurrentMediaTime in the bundle's import table. */
+static double now_ = 1000;
+static double fakeTime(void) { return now_; }
+static void later(double seconds) { now_ += seconds; }
+static void takeClock(const void *inBundle) {
+   static const char *const where[4][2] = {{"__DATA", "__la_symbol_ptr"}, {"__DATA_CONST", "__got"}, {"__DATA", "__got"}, {"__DATA_CONST", "__la_symbol_ptr"}};
+   void *real = dlsym(RTLD_DEFAULT, "CACurrentMediaTime");
+   Dl_info in;
+   int taken = 0;
+   CHECK(real && dladdr(inBundle, &in), "the bundle's header");
+   for (int i = 0; i < 4; ++i) {
+      unsigned long size = 0;
+      void **p = (void **)getsectiondata((const struct mach_header_64 *)in.dli_fbase, where[i][0], where[i][1], &size);
+      for (unsigned long k = 0; p && k < size / sizeof *p; ++k) {
+         if (p[k] != real) continue;
+         CHECK(!vm_protect(mach_task_self(), (vm_address_t)&p[k], sizeof *p, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY), "unprotect");
+         p[k] = (void *)fakeTime;
+         ++taken;
+      }
+   }
+   CHECK(taken == 1, "CACurrentMediaTime is imported %d times", taken);
+}
+static void spin(void) { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false); }   /* what is due runs, nothing is waited for */
 /* an off-screen window gets no display-link ticks, so the test runs the view's refresh itself */
 static void pump(void) {
-   [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+   later(0.005);
+   spin();
    if (V) [V performSelector:NSSelectorFromString(@"tick:") withObject:nil];
 }
 static void flush(void) { PA->flush(P, &none, &out); }
@@ -284,8 +317,8 @@ static uint64_t rectHash(NSRect r) {
    NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:r];
    [V cacheDisplayInRect:r toBitmapImageRep:rep];
    uint64_t h = 0xcbf29ce484222325ULL;
-   const unsigned char *d = rep.bitmapData;
-   for (NSInteger i = 0; i < rep.bytesPerRow * rep.pixelsHigh; ++i) h = (h ^ d[i]) * 0x100000001b3ULL;
+   const uint64_t *d = (const uint64_t *)rep.bitmapData;   /* a row is a whole number of them */
+   for (NSInteger i = 0; i < rep.bytesPerRow * rep.pixelsHigh / 8; ++i) { h = (h ^ d[i]) * 0x9e3779b97f4a7c15ULL; h ^= h >> 32; }
    return h;
 }
 static uint64_t viewHash(void) { return rectHash(NSMakeRect(0, 44, MT_GUI_W - 150, 226)); }   /* the panels: the trig LEDs pulse with time */
@@ -428,10 +461,82 @@ static void process(const clap_event_header_t *e, double beats, bool playing) {
    CHECK(P->process(P, &pr) == CLAP_PROCESS_CONTINUE, "process");
 }
 
+/* The parts, each in a process of its own, side by side; the long one in several. Alone: gui_test bundle dir-or-"-" "pin". */
+static const struct { const char *name; int shares; } parts[] = {
+   {"body", 1},
+   {"edges", 7},
+   {"effects", 1},
+   {"cycles", 1},
+   {"pin", 1},
+   {"loose pin", 1},
+   {"pages", 1},
+   {"titles", 1},
+   {"recording", 1},
+   {"keys", 1},
+   {"no undo", 1},
+   {"Esc", 1}};
+enum { PARTS = sizeof parts / sizeof parts[0] };
+static const char *only;   /* the part this process runs; in shares, as "edges:3" the fourth of them */
+static int ran, shares = 1, share;
+static BOOL part(const char *name) {
+   const size_t n = strlen(name);
+   if (strncmp(only, name, n) || (only[n] && only[n] != ':')) return NO;
+   for (int i = 0; i < PARTS && only[n]; ++i) if (!strcmp(parts[i].name, name)) { shares = parts[i].shares; share = atoi(only + n + 1); }
+   V = nil;
+   drawsLayer = !strcmp(name, "titles") || !strcmp(name, "keys");
+   return ++ran;
+}
+static BOOL mine(int k) { return k % shares == share; }
+/* All parts at once: the first failure's line, or PASS. */
+static int all(char **argv, const char *dir) {
+   extern char **environ;
+   enum { MOST = 64 };
+   pid_t pid[MOST];
+   char name[MOST][40], out[MOST][1100];
+   int n = 0, bad = 0;
+   char mess[1024];   /* the parts' files, also of those that fail or are ended */
+   snprintf(mess, sizeof mess, "%s/mt_gui_parts.XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+   CHECK(mkdtemp(mess) && !setenv("TMPDIR", mess, 1), "mkdtemp %s", mess);
+   for (int i = 0; i < PARTS; ++i)
+      for (int k = 0; k < parts[i].shares; ++k, ++n) {
+         snprintf(name[n], sizeof name[n], parts[i].shares > 1 ? "%s:%d" : "%s", parts[i].name, k);
+         snprintf(out[n], sizeof out[n], "%s/said.XXXXXX", mess);
+         const int fd = mkstemp(out[n]);
+         posix_spawn_file_actions_t to;
+         posix_spawn_file_actions_init(&to);
+         posix_spawn_file_actions_adddup2(&to, fd, 1);
+         posix_spawn_file_actions_adddup2(&to, fd, 2);
+         char *args[] = {argv[0], argv[1], (char *)(dir ? dir : "-"), name[n], NULL};
+         CHECK(fd >= 0 && n < MOST && !posix_spawn(&pid[n], argv[0], &to, NULL, args, environ), "spawn %s", name[n]);
+         posix_spawn_file_actions_destroy(&to);
+         close(fd);
+      }
+   for (int left = n; left; --left) {
+      int how = 0, i = 0;
+      const pid_t who = wait(&how);
+      while (i < n && pid[i] != who) ++i;
+      CHECK(i < n, "a stranger");
+      pid[i] = 0;
+      if (how && !bad) {
+         NSString *said = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:out[i]]] encoding:NSISOLatin1StringEncoding];
+         printf("%s: ", name[i]);
+         if (WIFSIGNALED(how)) printf("ended by signal %d\n", WTERMSIG(how));
+         puts([[said dataUsingEncoding:NSISOLatin1StringEncoding] length] ? said.UTF8String : "");
+         bad = 1;
+         for (int k = 0; k < n; ++k) if (pid[k]) kill(pid[k], SIGTERM);   /* the others say nothing more of use */
+      }
+   }
+   [NSFileManager.defaultManager removeItemAtPath:[NSString stringWithUTF8String:mess] error:nil];
+   if (!bad) puts("PASS");
+   return bad;
+}
+
 int main(int argc, char **argv) {
    @autoreleasepool {
    CHECK(argc > 1, "usage");
-   const char *dir = argc > 2 ? argv[2] : NULL;
+   const char *dir = argc > 2 && strcmp(argv[2], "-") ? argv[2] : NULL;
+   if (argc < 4) return all(argv, dir);
+   only = argv[3];
    char home[1024], logs[1100];   /* the editor's log lands here, not in the user's Library */
    snprintf(home, sizeof home, "%s/mt_gui_test.XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
    CHECK(mkdtemp(home), "mkdtemp %s", home);
@@ -452,6 +557,21 @@ int main(int argc, char **argv) {
    const clap_plugin_entry_t *entry = dlsym(lib, "clap_entry");
    CHECK(entry && entry->init(path), "entry");
    const clap_plugin_factory_t *f = entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
+   takeClock(entry);
+   SEL sel = @selector(setNeedsDisplayInRect:);
+   if (strcmp(only, "body")) @autoreleasepool {   /* the body hooks its own first editor, which must be the first to draw */
+      const clap_plugin_t *q = f->create_plugin(f, &plain, "works.reconstruction.monotrack.fmstat");
+      CHECK(q && q->init(q), "create");
+      const clap_plugin_gui_t *g = q->get_extension(q, CLAP_EXT_GUI);
+      NSView *on = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H)];
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)on}};
+      CHECK(g->create(q, CLAP_WINDOW_API_COCOA, false) && g->set_parent(q, &pw), "an editor to hook");
+      invalidate = (void (*)(id, SEL, NSRect))[NSView instanceMethodForSelector:sel];
+      CHECK(class_addMethod(on.subviews.firstObject.class, sel, (IMP)recordInvalidate, method_getTypeEncoding(class_getInstanceMethod([NSView class], sel))), "hook");
+      g->destroy(q);
+      q->destroy(q);
+   }
+   if (part("body")) {
    P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
    CHECK(P && P->init(P), "create");
    PA = P->get_extension(P, CLAP_EXT_PARAMS);
@@ -491,7 +611,7 @@ int main(int argc, char **argv) {
       const uint64_t blank = rectHash(syn);
       CHECK(!brightIn(NSMakeRect(110, 17, 74, 22)), "a title with no font");   /* right of its icon */
       CHECK(!ticked(), "redrawn at once");
-      usleep(150000);
+      later(0.15);
       CHECK(ticked() == 1, "a text left out is not redrawn");
       CHECK(!ticked(), "redrawn twice for one drawing");
       NSCountedSet *asked = [NSCountedSet new];
@@ -500,13 +620,13 @@ int main(int argc, char **argv) {
          return ((NSFont *(*)(id, SEL, CGFloat, NSFontWeight))font)(c, @selector(monospacedSystemFontOfSize:weight:), s, w);
       }));
       const uint64_t whole = rectHash(syn);
-      usleep(150000);
+      later(0.15);
       ticked();
       for (NSString *k in @[@"9/0.00", @"10/0.00", @"10/0.23", @"15/0.30"])   /* apart by size and by weight */
          CHECK([asked countForObject:k] == 1, "font %s asked for %lu times", k.UTF8String, (unsigned long)[asked countForObject:k]);
       method_setImplementation(m, none);   /* the fonts are kept: what was drawn once draws without asking again */
       CHECK(whole != blank && brightIn(NSMakeRect(110, 17, 74, 22)) > 100 && rectHash(syn) == whole, "the fonts are not kept");
-      usleep(150000);
+      later(0.15);
       CHECK(!ticked(), "redrawn with no text missing");
       method_setImplementation(m, font);
       method_setImplementation(class_getInstanceMethod(V.class, @selector(setNeedsDisplay:)), (IMP)real);
@@ -531,7 +651,6 @@ int main(int argc, char **argv) {
    CHECK(val(P_LFO + 16 + 5) == 64, "LFO3 SPD reset");
    click(976 + 30, 30);
    /* turning PAGE redraws DEST, whose name comes from it */
-   SEL sel = @selector(setNeedsDisplayInRect:);
    invalidate = (void (*)(id, SEL, NSRect))[NSView instanceMethodForSelector:sel];
    CHECK(class_addMethod([V class], sel, (IMP)recordInvalidate, method_getTypeEncoding(class_getInstanceMethod([NSView class], sel))), "hook");
    pump();
@@ -551,7 +670,7 @@ int main(int argc, char **argv) {
    CHECK(trigs() == 0, "click clears");
    /* a long press only shows the step */
    mouse(NSEventTypeLeftMouseDown, padx(2), PADY, 0, 1);
-   [NSThread sleepForTimeInterval:0.3];
+   later(0.3);
    mouse(NSEventTypeLeftMouseUp, padx(2), PADY, 0, 1);
    CHECK(trigs() == 0, "long press leaves the trig");
 
@@ -774,11 +893,11 @@ int main(int argc, char **argv) {
       CHECK(bright > 0.5, "a note's line: %g", bright);
       CHECK(noteLine(4) == 0 && noteLine(6) == 0, "the line is only under its own step");
       shot(dir, "8_note_line");
-      [NSThread sleepForTimeInterval:0.3];   /* a run loop with no sources returns at once */
+      later(0.3);
       pump();
       const double half = noteLine(5);
       CHECK(half > 0 && half < bright, "fading: %g then %g", bright, half);
-      [NSThread sleepForTimeInterval:0.6];   /* a run loop with no sources returns at once */
+      later(0.6);
       pump();
       CHECK(noteLine(5) == 0, "faded out");
       n.header.type = CLAP_EVENT_NOTE_OFF;
@@ -820,11 +939,12 @@ int main(int argc, char **argv) {
          clap_event_param_value_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, (clap_id)set[i].id, NULL, -1, -1, -1, -1, set[i].v};
          process(&e.header, 0, false);
       }
-      for (int i = 0; i < 20; ++i) { process(NULL, 0, false); [NSThread sleepForTimeInterval:0.03]; pump(); }   /* the fades settle */
+      for (int i = 0; i < 20; ++i) { process(NULL, 0, false); later(0.03); pump(); }   /* the fades settle */
       ndirty = 0;
       for (int i = 0; i < 20; ++i) { process(NULL, 0, false); pump(); }
       CHECK(redrawn(976 + 38, 30) && !redrawn(976 + 76 + 38, 30) && !redrawn(976 + 152 + 38, 30), "LFO tab redraws: %d %d %d",
             redrawn(976 + 38, 30), redrawn(976 + 76 + 38, 30), redrawn(976 + 152 + 38, 30));
+      later(0.02);   /* it fades in 0.3 s, not at once */
       CHECK(blue(NSMakeRect(1018, 18, 30, 24)) > 0, "LFO1's dot trails a blue plume");
       int peak[3];
       pixel(1172 + 6.5, 30 - 6.5, peak);   /* LFO3, too fast to follow: its whole wave pink (TRI's peak) */
@@ -920,7 +1040,7 @@ int main(int argc, char **argv) {
             scroll(x, y, 0, 0, 3, YES);
          }
       naturalGlide = YES;
-      [NSThread sleepForTimeInterval:0.3];
+      later(0.3);
       pump();
       flush();
    }
@@ -974,7 +1094,7 @@ int main(int argc, char **argv) {
       key(NSEventTypeKeyUp, 16);
       CHECK(val(id) == moved && lockv(13, id) == -1, "momentum spilled into a lock");
       scroll(x, y, 0, 0, 3, YES);
-      [NSThread sleepForTimeInterval:0.3];   /* a run loop with no sources returns at once */
+      later(0.3);
       pump();
       pump(); flush();
       CHECK(begins == 1 && ends == 1, "one scroll, one gesture: %d %d", begins, ends);
@@ -989,11 +1109,11 @@ int main(int argc, char **argv) {
       key(NSEventTypeKeyUp, 32);
       scroll(x2, y2, 10, 0, 0, NO);
       CHECK(val(P_EFX + 1) == kit2 && lockv(14, P_EFX + 1) == l3, "a wheel kept going after its key");
-      [NSThread sleepForTimeInterval:0.3];   /* a run loop with no sources returns at once */
+      later(0.3);
       pump();
       scroll(x2, y2, 10, 0, 0, NO);
       CHECK(val(P_EFX + 1) > kit2, "a wheel after a pause edits the kit value");
-      [NSThread sleepForTimeInterval:0.3];   /* a run loop with no sources returns at once */
+      later(0.3);
       pump();
       pump();
 
@@ -1095,14 +1215,14 @@ int main(int argc, char **argv) {
       click(NSMidX(keysRow), NSMidY(keysRow));
       const uint64_t t1 = trigs();
       key(NSEventTypeKeyDown, 23);               /* 5: index 4 */
-      [NSThread sleepForTimeInterval:0.3];
+      later(0.3);
       pump();
       clickButton(4, NO);
       key(NSEventTypeKeyUp, 23);
       pump();
       CHECK(trigs() == t1, "releasing a key after CPY toggled its trig");
       key(NSEventTypeKeyDown, 21);               /* 4: index 3 */
-      [NSThread sleepForTimeInterval:0.3];
+      later(0.3);
       pump();
       clickButton(3, YES);
       key(NSEventTypeKeyUp, 21);
@@ -1381,11 +1501,11 @@ int main(int argc, char **argv) {
    CHECK(gui->set_size(P, 1500, 425) && gui->set_size(P, 1710, 485), "set_size");
    pump();
    CHECK(!dirties, "dirty in the middle of a resize");
-   [NSThread sleepForTimeInterval:0.55];
+   later(0.55);
    pump(); pump();
    CHECK(dirties == 1 && width() == 1710, "dirty %d, width %d", dirties, width());
    CHECK(gui->set_size(P, 1710, 485), "the same size again");
-   [NSThread sleepForTimeInterval:0.55];
+   later(0.55);
    pump();
    CHECK(dirties == 1 && undoSteps == steps0, "an unchanged size is an edit");
    /* closing does not lose a resize that has not paused yet; hosts get the size the editor can have */
@@ -1476,7 +1596,7 @@ int main(int argc, char **argv) {
    CHECK(NSMinX(W.frame) == NSMinX(parked) && NSMaxY(W.frame) == NSMaxY(parked), "a window on no screen was moved to %s", NSStringFromRect(W.frame).UTF8String);
    pick(3);
    CHECK(width() == 1710, "125%%: %d", width());
-   [NSThread sleepForTimeInterval:0.55];
+   later(0.55);
    pump();
    CHECK(dirties == 4, "the sizes picked mark the project once: %d", dirties);
    /* on a screen: what does not fit is gray, and a window that grows over the screen's edge is moved back onto it */
@@ -1539,7 +1659,7 @@ int main(int argc, char **argv) {
    CHECK(gui->show(P), "show");
    cancels = 0;
    CHECK(gui->hide(P) && gui->show(P) && !cancels, "a menu that is closed was cancelled");
-   [NSThread sleepForTimeInterval:0.55];
+   later(0.55);
    pump();
    dirties = 3;
 
@@ -1633,7 +1753,10 @@ int main(int argc, char **argv) {
    gui->destroy(P);
    [W close];
    P->destroy(P);
+   CHECK(undoSteps > 0, "no undo steps");
+   }
 
+   if (part("edges")) {
    /* the window's edges and corners. Bitwig 6.1.10 lets AppKit resize the window, asks adjust_size, gives the window the
       answer, its top left corner staying, asks about that too, and sets each answer on its way back */
    {
@@ -1646,6 +1769,9 @@ int main(int argc, char **argv) {
       clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
       CHECK(g->set_parent(P, &pw) && g->show(P), "parent/show");
       V = W.contentView.subviews.firstObject;
+      /* the title bar is SwiftUI, laid out again at every step: not here, where that is all the time there is (private: slower without) */
+      Method layout = class_getInstanceMethod(NSWindow.class, NSSelectorFromString(@"_layoutViewTree"));
+      if (layout) method_setImplementation(layout, imp_implementationWithBlock(^(id w) { (void)w; }));
       __block BOOL live = NO;
       __block NSUInteger buttons = 0, flags = 0;
       __block int moves = 0, asked = 0;
@@ -1677,11 +1803,13 @@ int main(int argc, char **argv) {
       };
       fit = fit1;
       static const int edge[8][2] = {{1, 0}, {-1, 0}, {0, -1}, {0, 1}, {1, -1}, {-1, -1}, {1, 1}, {-1, 1}};
+      int combo = 0;
       for (int seen = 1; seen >= 0; --seen)              /* the pointer is where the drag began, or has left already */
       for (int host2 = 0; host2 < 2; ++host2)
       for (int mod = 0; mod < 7; ++mod)                  /* none, then Option and Shift: for a while in the middle of the drag, from its start, and all along */
+      if (mine(combo++))
       for (int e = 0; e < 8; ++e)
-      for (int k = 0; k < 3 * 6; ++k) {
+      for (int k = 0; k < 3 * 6; ++k) @autoreleasepool {
          static const uint32_t from[3] = {1368, 1000, 2300};
          const int ex = edge[e][0], ey = edge[e][1], way = k / 3, N = 40;
          const uint32_t fw = from[k % 3];
@@ -1796,7 +1924,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
 
+   if (part("effects")) {
    /* an FX machine's editor */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.phaser");
@@ -2015,7 +2145,7 @@ int main(int argc, char **argv) {
          return file;
       };
       void (^write_)(const char *) = ^(const char *t) { FILE *sf = fopen(settings, "w"); CHECK(sf && fputs(t, sf) >= 0 && !fclose(sf), "write the settings"); };
-      void (^wait)(void) = ^{ [NSThread sleepForTimeInterval:0.55]; pump(); };
+      void (^wait)(void) = ^{ later(0.55); pump(); };
       write_("editor_width 1368\nhide_precisely 7\n\nno\xe9l and the rest\n");
       wait();
       const clap_plugin_t *other = f->create_plugin(f, &host, "works.reconstruction.monotrack.ens");   /* no editor open */
@@ -2122,7 +2252,9 @@ int main(int argc, char **argv) {
       method_setImplementation(mp, was_mp);
       method_setImplementation(m, was);
    }
+   }
 
+   if (part("cycles")) {
    /* an LFO's cycle as a note value, beside SPD's number and in the LFO's tab */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -2536,7 +2668,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
 
+   if (part("pin")) {
    /* the LFO pin */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -2921,7 +3055,9 @@ int main(int argc, char **argv) {
       P->destroy(P);
       hides = hideMode = 0;
    }
+   }
 
+   if (part("loose pin")) {
    /* the LFO pin by a right-click (or ctrl-click): it follows the mouse with no button held, until a press on a knob */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -3333,7 +3469,9 @@ int main(int argc, char **argv) {
       P->destroy(P);
       hides = hideMode = 0;
    }
+   }
 
+   if (part("pages")) {
    /* page copy: a right-click on a page selects it, and its CPY, PST and PST LOCKS appear */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -3653,7 +3791,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
 
+   if (part("titles")) {
    /* every machine's title */
    {
       uint64_t icon[15];
@@ -3688,7 +3828,9 @@ int main(int argc, char **argv) {
          P->destroy(P);
       }
    }
+   }
 
+   if (part("recording")) {
    /* live recording */
    for (int poly = 0; poly < 2; ++poly) {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -3825,16 +3967,16 @@ int main(int argc, char **argv) {
                const int d = k < TURNED ? move[k % 10] : 0;
                if (!how) { if (d) mouse(DRAG, vx, y -= d, 0, 1); }
                else if (d) {
-                  [V setValue:@(NSProcessInfo.processInfo.systemUptime) forKey:@"_scrollLast"];   /* however slow this machine is */
+                  [V setValue:@(now_) forKey:@"_scrollLast"];
                   scroll(vx, vy, how == 2 ? d * 25 / 4 : 5 * d, how == 2 ? 0 : k ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 0, how == 1);
-                  if (how == 2) [V setValue:@(NSProcessInfo.processInfo.systemUptime + 60) forKey:@"_scrollUntil"];
+                  if (how == 2) [V setValue:@(now_ + 60) forKey:@"_scrollUntil"];
                }
-               if (k == 11 && how < 2) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];   /* the fingers rest */
+               if (k == 11 && how < 2) later(0.4);   /* the fingers rest */
                if (k == TURNED) {   /* let go */
                   if (!how) mouse(UP, vx, y, 0, 1);
                   else if (how == 1) scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
                   else [V setValue:@0 forKey:@"_scrollUntil"];
-                  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+                  later(0.1);
                   pump();
                }
                clocks(1);
@@ -3878,7 +4020,7 @@ int main(int argc, char **argv) {
          pump();
          ndirty = 0;
          scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
-         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+         later(0.1);
          pump();
          CHECK(redrawn(vx, vy), "its end is not drawn");
          rec();
@@ -3890,13 +4032,13 @@ int main(int argc, char **argv) {
          clean();
          scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
          scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
-         CHECK([[V valueForKey:@"_scrollUntil"] doubleValue] > NSProcessInfo.processInfo.systemUptime + 0.06, "a kit scroll ends as it is let go");
+         CHECK([[V valueForKey:@"_scrollUntil"] doubleValue] > now_ + 0.06, "a kit scroll ends as it is let go");
          scroll(vx, vy, 20, 0, 1, YES);
          scroll(vx, vy, 0, 0, 3, YES);
          flush();
          CHECK(begins == 1 && !ends, "a kit scroll's glide: %d %d", begins, ends);
          scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
-         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+         later(0.4);
          pump();
          flush();
          CHECK(begins == ends && atomic_load(&ui->rec_hold) == -1, "the fingers rest in a kit scroll: %d %d", begins, ends);
@@ -3910,7 +4052,7 @@ int main(int argc, char **argv) {
       clocks(13);   /* clock 0 of step 3 */
       int (^hold)(void) = ^int { return atomic_load(&ui->rec_hold); };
       void (^block)(void) = ^{ process(NULL, (now + 0.6) / 24.0, true); };   /* what was recorded sounds */
-      void (^wait)(double) = ^(double t) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:t]]; pump(); };
+      void (^wait)(double) = ^(double t) { later(t); pump(); };
       scroll(vx, vy, 100, kCGScrollPhaseBegan, 0, YES);
       scroll(vx, vy, 100, kCGScrollPhaseChanged, 0, YES);
       CHECK(hold() == (VOL << 8 | 89) && heard(2, VOL) == 89, "scrolled: %x, %d", hold(), heard(2, VOL));
@@ -3927,7 +4069,7 @@ int main(int argc, char **argv) {
       block();
       scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
       scroll(vx, vy, 0, kCGScrollPhaseEnded, 0, YES);
-      const double lifted = [[V valueForKey:@"_scrollUntil"] doubleValue], glides = NSProcessInfo.processInfo.systemUptime;
+      const double lifted = [[V valueForKey:@"_scrollUntil"] doubleValue], glides = now_;
       scroll(vx, vy, 20, 0, 1, YES);
       CHECK(hold() >> 8 == VOL && lifted < glides + 0.06 && [[V valueForKey:@"_scrollUntil"] doubleValue] >= glides + 0.24, "gliding: %x", hold());
       scroll(vx, vy, 20, 0, 2, YES);
@@ -4401,6 +4543,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
+
+   if (part("keys")) {
    /* the keys of REC, ERASE and CLR LOCKS, and how the focus shows */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
@@ -4558,7 +4703,7 @@ int main(int argc, char **argv) {
       P->on_main_thread(P);
 
       /* held longer than a tap, REC is on until it is let go: by its key and by the button, whatever ends the hold */
-      void (^held)(void) = ^{ [NSThread sleepForTimeInterval:0.27]; pump(); };
+      void (^held)(void) = ^{ later(0.27); pump(); };
       for (int by = 0; by < 2; ++by) {
          void (^pressRec)(void) = ^{ if (by) mouse(DOWN, rx, ry, 0, 1); else send(NSEventTypeKeyDown, A, 0, NO); pump(); };
          void (^letGo)(void) = ^{ if (by) mouse(UP, rx, ry, 0, 1); else send(NSEventTypeKeyUp, A, 0, NO); pump(); };
@@ -4814,6 +4959,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
+
+   if (part("no undo")) {
    /* a host without undo is told the state changed, once, when the pass ends */
    {
       P = f->create_plugin(f, &plain, "works.reconstruction.monotrack.phaser");
@@ -4841,7 +4989,9 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
 
+   if (part("Esc")) {
    /* Esc, through the application as AppKit sends it */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.ens");
@@ -4859,7 +5009,7 @@ int main(int argc, char **argv) {
       void (^press)(NSWindow *, unsigned short, NSEventModifierFlags, BOOL) = ^(NSWindow *win, unsigned short code, NSEventModifierFlags mods, BOOL repeat) {
          [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods timestamp:0 windowNumber:win.windowNumber context:nil
                                          characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:repeat keyCode:code]];
-         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+         spin();
       };
       void (^esc)(void) = ^{ press(W, 53, 0, NO); };
       NSEvent *const e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
@@ -5022,8 +5172,12 @@ int main(int argc, char **argv) {
       [other close];
       P->destroy(P);
    }
+   }
+
    entry->deinit();
-   CHECK(!undoOpen && undoSteps > 0, "an undo change left open (%d steps)", undoSteps);
+   CHECK(!undoOpen, "an undo change left open");
+   CHECK(ran, "no part is called '%s'", only);
+   [NSFileManager.defaultManager removeItemAtPath:[NSString stringWithUTF8String:home] error:nil];
    }
    puts("PASS");
    return 0;

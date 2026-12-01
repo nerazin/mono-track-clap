@@ -608,6 +608,13 @@ cp -R "build/Mono Track.clap" ~/Library/Audio/Plug-Ins/CLAP/
 ## Tests
 
 ```bash
+tests/check.sh
+```
+
+runs all of them on the bundle in `build/` at once, each native, on Intel and with the sanitizers, and `clap-trap` if it is installed. On
+an 18-core Mac that takes under half a minute. One at a time:
+
+```bash
 cc -std=c99 -O2 -Wno-unused-function tests/test_core.c -lm -o tests/test_core && tests/test_core
 xcrun clang -std=c11 -O2 -Wno-unused-function -Wno-missing-field-initializers -I vendor/clap/include tests/clap_test.c -o tests/clap_test && tests/clap_test "build/Mono Track.clap"
 ```
@@ -615,6 +622,9 @@ xcrun clang -std=c11 -O2 -Wno-unused-function -Wno-missing-field-initializers -I
 ```bash
 xcrun clang -std=c11 -O1 -fobjc-arc -w -I vendor/clap/include tests/gui_test.m -framework Cocoa -o tests/gui_test && tests/gui_test "build/Mono Track.clap"
 ```
+
+`gui_test` runs its parts side by side, each in a process of its own. They share no state, and the editor's clock is the test's, so nothing
+sleeps and no check depends on how busy the machine is. `gui_test "build/Mono Track.clap" - "pin"` runs one part alone.
 
 `test_core` needs no firmware. `clap_test` loads the bundle and checks its
 pages, parameters, state (including states saved by 0.1.0, 0.2.0 and 0.4, which load as 16 steps at 1X, and

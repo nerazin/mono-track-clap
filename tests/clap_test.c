@@ -1226,6 +1226,8 @@ int main(int argc, char **argv) {
       printf("FM+ STAT: %.1f%% of one core in real time\n", 100.0 * (double)(clock() - t0) / CLOCKS_PER_SEC / ((double)N / 44100));
    }
    entry->deinit();
+   snprintf(folder, sizeof folder, "rm -rf '%s'", home);
+   CHECK(!system(folder), "clean up");
    puts("PASS");
    return 0;
 }
