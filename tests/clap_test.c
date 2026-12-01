@@ -10,6 +10,8 @@
  *    is reported
  *  - each section is in the signal path: EQ, filter, DIST, SRR, delay, LEVEL
  *  - key tracking opens the low-pass for high notes only when LP KEY is on
+ *  - it is on by default on every machine; an effect starts on note 0, where it changes nothing, and one saved before
+ *    0.15.0 on C4, for good
  *  - an LFO on page FILT moves the sound, and a second LFO aimed at the first
  *    one's DPTH changes that movement
  *  - LFO list knobs show their entries, and DEST names follow PAGE
@@ -234,6 +236,33 @@ static void schedule(int m, const Set *set, int nset, const Sched *notes, int nn
    p->deactivate(p);
    p->destroy(p);
    for (int i = 0; i < frames; ++i) CHECK(isfinite(l[i]) && isfinite(r[i]), "not finite at %d", i);
+}
+/* A running effect's level for a tone in both sides, over the last half of 0.6 s; a note first, if key is not -1, and its release. */
+static float tone_out[26460];
+static double tone(const clap_plugin_t *p, double hz, int key) {
+   static float x[26460], right[26460];
+   for (int i = 0; i < 26460; ++i) x[i] = hz ? (float)(0.1 * sin(2 * M_PI * hz * i / 44100)) : 0.3f;   /* 0: a constant */
+   Events ev = {{NULL, ev_size, ev_get}, {{{0}}}, 0};
+   ev.api.ctx = &ev;
+   for (int at = 0; at < 26460; at += 441) {
+      ev.n = 0;
+      if (key >= 0 && (at == 0 || at == 4410))
+         ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, 0, CLAP_CORE_EVENT_SPACE_ID, (uint16_t)(at ? CLAP_EVENT_NOTE_OFF : CLAP_EVENT_NOTE_ON), 0}, -1, 0, 0, (int16_t)key, 1.0};
+      float *data[2] = {tone_out + at, right + at}, *in[2] = {x + at, x + at};
+      clap_audio_buffer_t o, i;
+      memset(&o, 0, sizeof o); o.data32 = data; o.channel_count = 2;
+      memset(&i, 0, sizeof i); i.data32 = in; i.channel_count = 2;
+      clap_process_t pr;
+      memset(&pr, 0, sizeof pr);
+      pr.frames_count = 441; pr.steady_time = -1;
+      pr.audio_outputs = &o; pr.audio_outputs_count = 1;
+      pr.audio_inputs = &i; pr.audio_inputs_count = 1;
+      pr.in_events = &ev.api;
+      CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+   }
+   double s = 0, c = 0;
+   for (int i = 13230; i < 26460; ++i) { s += tone_out[i] * sin(2 * M_PI * hz * i / 44100); c += tone_out[i] * cos(2 * M_PI * hz * i / 44100); }
+   return 20 * log10(hypot(s, c) / 6615 / 0.1 + 1e-9);
 }
 static int crossings(const float *x, int a, int b) { int n = 0; for (int i = a + 1; i < b; ++i) n += x[i - 1] < 0 && x[i] >= 0; return n; }
 
@@ -1173,7 +1202,10 @@ int main(int argc, char **argv) {
          CHECK(!strcmp(d->features[0], m < FX0 ? CLAP_PLUGIN_FEATURE_INSTRUMENT : CLAP_PLUGIN_FEATURE_AUDIO_EFFECT), "machine %d features", m);
          clap_param_info_t info;
          CHECK(pa->get_info(p, AMP + 2, &info) && info.default_value == (m < FX0 ? 64 : 127), "machine %d DEC default", m);
-         CHECK(pa->get_info(p, LPKEY, &info) && info.default_value == (m < FX0), "machine %d LP KEY default", m);
+         for (int k = LPKEY; k <= HPKEY; ++k) {   /* as a cleared kit has them, whatever the machine */
+            double v = -1;
+            CHECK(pa->get_info(p, (uint32_t)k, &info) && info.default_value == 1 && pa->get_value(p, (clap_id)k, &v) && v == 1, "machine %d key tracking %d: %g", m, k, v);
+         }
          p->activate(p, 44100, 1, 512); CHECK(lat->get(p) == (m < FX0 ? 0u : 16u), "machine %d latency %u", m, lat->get(p)); p->deactivate(p);
          p->activate(p, 48000, 1, 512); CHECK(lat->get(p) > (m < FX0 ? 0u : 16u) && lat->get(p) < 250, "machine %d latency at 48: %u", m, lat->get(p)); p->deactivate(p);
          p->destroy(p);
@@ -1215,6 +1247,114 @@ int main(int argc, char **argv) {
          CHECK(rms(l, 30000, N) > 0.01, "POLY RINGMOD: %g", rms(l, 30000, N));
       }
       in_l = in_r = NULL;
+      /* key tracking is on, and changes nothing until the first note: a new effect starts on note 0. One of a state saved before
+       * 0.15.0 starts on C4 and is saved as it came */
+      for (int m = FX0; m < 15; ++m) {
+         enum { NEW, OFF, OLD, OLD_AGAIN, OLD_OFF, KINDS };
+         double low[KINDS], played[KINDS];
+         Buffer old = {{0}, 0, 0};
+         for (int k = 0; k < KINDS; ++k) {
+            const clap_plugin_t *p = create(m);
+            const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+            Buffer b = {{0}, 0, 0}, saved = {{0}, 0, 0};
+            clap_ostream_t os = {&b, buf_write}, so = {&saved, buf_write};
+            clap_istream_t is = {&b, buf_read}, io = {&old, buf_read};
+            set_params(p, (Set[]){{SYN + 3, 0}, {SYN + 7, 64}}, 2);   /* MIX 0: the dry sound */
+            if (k == OFF || k == OLD_OFF) set_params(p, (Set[]){{LPKEY, 0}, {HPKEY, 0}}, 2);
+            CHECK(st->save(p, &os) && b.size == STATE_SIZE && b.data[7] == 7, "machine %d saves version %d", m, b.data[7]);
+            if (k == OLD || k == OLD_OFF) b.data[7] = 6;
+            if (k == OLD_AGAIN) CHECK(old.data[7] == 6 && st->load(p, &io), "machine %d: what an old one saves", m);
+            else CHECK(st->load(p, &is), "machine %d kind %d load", m, k);
+            CHECK(st->save(p, &so) && saved.data[7] == (k == NEW || k == OFF ? 7 : 6) && (k == OLD_AGAIN || !memcmp(saved.data, b.data, STATE_SIZE)), "machine %d kind %d saves %d", m, k, saved.data[7]);
+            if (k == OLD) old = saved, old.pos = 0;
+            CHECK(p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
+            tone(p, 50, -1);
+            low[k] = tone(p, 50, -1);
+            played[k] = tone(p, 50, 60);
+            if (k == NEW) {   /* the last note stays; a reset forgets it */
+               CHECK(fabs(tone(p, 50, -1) - played[k]) < 0.3, "machine %d: the note is forgotten", m);
+               p->reset(p);
+               tone(p, 50, -1);
+               CHECK(fabs(tone(p, 50, -1) - low[k]) < 0.1, "machine %d: reset", m);
+            }
+            p->stop_processing(p); p->deactivate(p); p->destroy(p);
+         }
+         CHECK(fabs(low[NEW] - low[OFF]) < 0.1, "machine %d: a new one's 50 Hz is %g dB, without tracking %g", m, low[NEW], low[OFF]);
+         CHECK(fabs(played[OFF] - low[OFF]) < 0.1 && fabs(played[OLD_OFF] - low[OFF]) < 0.1 && fabs(low[OLD_OFF] - low[OFF]) < 0.1, "machine %d: tracking off: %g, %g, %g, %g", m, low[OFF], played[OFF], low[OLD_OFF], played[OLD_OFF]);
+         CHECK(fabs(played[NEW] - low[NEW] + 16.1) < 0.3, "machine %d: after C4 50 Hz is %g dB, was %g", m, played[NEW], low[NEW]);
+         CHECK(fabs(low[OLD] - played[NEW]) < 0.3 && fabs(played[OLD] - low[OLD]) < 0.3 && fabs(low[OLD_AGAIN] - low[OLD]) < 0.1, "machine %d: an old one %g, %g, again %g", m, low[OLD], played[OLD], low[OLD_AGAIN]);
+      }
+      {   /* a state loaded while it runs: until the first note its start counts at once, after it the note does */
+         const clap_plugin_t *p = create(FX0);
+         const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+         Buffer b = {{0}, 0, 0};
+         clap_ostream_t os = {&b, buf_write};
+         clap_istream_t is = {&b, buf_read};
+         CHECK(st->save(p, &os) && p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
+         double at[5];
+         for (int k = 0; k < 5; ++k) {
+            if (k == 1 || k == 4) { b.data[7] = k == 1 ? 6 : 7; b.pos = 0; CHECK(st->load(p, &is), "load"); }
+            if (k == 2) { b.data[7] = 7; b.pos = 0; CHECK(st->load(p, &is), "load"); }
+            tone(p, 50, k == 3 ? 72 : -1);
+            at[k] = tone(p, 50, -1);
+         }
+         CHECK(at[1] < at[0] - 15 && fabs(at[2] - at[0]) < 0.1 && at[3] < at[0] - 30 && fabs(at[4] - at[3]) < 0.3, "loaded while running: %g %g %g %g %g", at[0], at[1], at[2], at[3], at[4]);
+         p->stop_processing(p); p->deactivate(p); p->destroy(p);
+      }
+      {   /* RINGMOD's oscillator follows the same note: 8 Hz, or C4 as it was saved */
+         for (int k = 0; k < 2; ++k) {
+            const clap_plugin_t *p = create(FX0 + 4);
+            const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+            Buffer b = {{0}, 0, 0};
+            clap_ostream_t os = {&b, buf_write};
+            clap_istream_t is = {&b, buf_read};
+            set_params(p, (Set[]){{SYN + 3, 127}, {LPKEY, 0}, {HPKEY, 0}}, 3);
+            CHECK(st->save(p, &os), "save");
+            if (k) b.data[7] = 6;
+            CHECK(st->load(p, &is) && p->activate(p, 44100, 1, 512) && p->start_processing(p), "load");
+            tone(p, 0, -1);
+            tone(p, 0, -1);   /* a constant times the oscillator */
+            const int n = crossings(tone_out, 0, 26460);
+            CHECK(k ? abs(n - 157) <= 2 : n >= 4 && n <= 6, "RINGMOD %s: %d cycles in 0.6 s", k ? "as saved" : "new", n);   /* 261.6 Hz, 8.18 Hz */
+            p->stop_processing(p); p->deactivate(p); p->destroy(p);
+         }
+      }
+      for (int m = 0; m < FX0; ++m) {   /* an instrument's state is as it was */
+         const clap_plugin_t *p = create(m);
+         const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+         Buffer b = {{0}, 0, 0};
+         clap_ostream_t os = {&b, buf_write};
+         clap_istream_t is = {&b, buf_read};
+         CHECK(st->save(p, &os) && b.data[7] == 6, "machine %d saves version %d", m, b.data[7]);
+         b.data[7] = 7;
+         CHECK(!st->load(p, &is), "machine %d takes an effect's version", m);
+         p->destroy(p);
+         static float first[26460];   /* a new one glides into its first note from C4, as one that was saved */
+         for (int k = 0; k < 2; ++k) {
+            p = create(m);
+            st = p->get_extension(p, CLAP_EXT_STATE);
+            set_params(p, (Set[]){{AMP + 7, 100}}, 1);
+            b.size = b.pos = 0;
+            if (k) CHECK(st->save(p, &os) && st->load(p, &is), "machine %d save and load", m);
+            CHECK(p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
+            tone(p, 50, -1);
+            tone(p, 50, 72);
+            if (!k) memcpy(first, tone_out, sizeof first);
+            else CHECK(!memcmp(first, tone_out, sizeof first) && rms(first, 0, 13230) > 0.001, "machine %d: the first glide of a new one", m);
+            p->stop_processing(p); p->deactivate(p); p->destroy(p);
+         }
+      }
+      {
+         const clap_plugin_t *p = create(FX0);
+         const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+         Buffer b = {{0}, 0, 0};
+         clap_ostream_t os = {&b, buf_write};
+         clap_istream_t is = {&b, buf_read};
+         CHECK(st->save(p, &os), "save");
+         b.data[7] = 8;
+         CHECK(!st->load(p, &is), "a version to come");
+         p->destroy(p);
+      }
       render(FX0 + 1, NULL, 0, 60, 1000, 44100, l, r, N);   /* no input buffer: silence */
       CHECK(rms(l, 0, N) == 0, "REVERB without input: %g", rms(l, 0, N));
    }

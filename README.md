@@ -53,9 +53,16 @@ the same track as on the instruments.
   envelope and the LFOs, as a trig on an FX track does on the unit. Turn DEC or
   REL down for a gated effect. RINGMOD's oscillator follows the note, with
   PORT's glide.
-- **LP KEY and HP KEY are off by default**, so the filter does not follow notes
-  the effect never plays. On, the high-pass at BASE 0 would sit about five
-  octaves above its lowest point for C4.
+- **LP KEY and HP KEY are on by default**, as on the unit: clearing a kit turns both
+  on for every track, and assigning a machine leaves them as they are (read from the
+  main OS). A new effect starts on note 0, as a track's pitch is 0 in the OS image, and
+  there the key tracking moves nothing you hear. From the first note on, the filter
+  follows the last one: after C4 the high-pass at BASE 0 sits at 65 Hz, −16 dB at 50 Hz
+  and −4 dB at 100 Hz. A reset by the host forgets the note.
+- **RINGMOD's oscillator** starts on that note too: 8 Hz, until a note comes.
+- **Effects saved before 0.15.0** sound as they did. They keep the LP KEY and HP KEY they
+  were saved with, and start on C4, then and whenever they are saved again. The state of
+  an effect made since does not load in an older version.
 - **RINGMOD's EXT** takes its carrier from the plug-in's second input, Ext In
   (a sidechain), one sample behind the main input, as Mono Ringmod does. On the
   unit EXT reads the inputs themselves.
@@ -456,7 +463,7 @@ The TRACK page:
 
 - **LEVEL** is the track's level.
 - **LP KEY** and **HP KEY** are the kit's key-tracking switches, LPF and HPF in
-  KEY SETUP, both on by default on the instruments and off on the effects.
+  KEY SETUP, both on by default.
 
 KIT ASSIGN's twelve rows (VEL 1 PAGE … KEY 2 ADD) are host parameters too, in
 the module ASSIGN, but on no remote-control page.
@@ -633,7 +640,8 @@ It also checks that every value's text, typed back, reads the same: on all fifte
 machines, every parameter at 2,033 values, DEST under every PAGE; each machine's state
 round trip; and the effects: their ports, defaults and latency, that each passes its input
 with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMOD's
-sidechain and POLY. `gui_test` opens the
+sidechain and POLY; that a new effect's key tracking changes nothing before the first note, and that one saved
+before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
 opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,

@@ -88,7 +88,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.14.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.15.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -107,8 +107,7 @@ static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
 static double clamp(double x, double lo, double hi) { return x < lo ? lo : x > hi ? hi : x; }
 static double def_of(int m, int id) {
    if (id < P_AMP) return machines[m].def[id];
-   if (MT_FX(m) && (id == P_AMP + W_DEC || id == P_AMP + W_REL || id == P_LPKEY || id == P_HPKEY))
-      return id < P_LFO ? 127 : 0;   /* an effect: the envelope held open, the filter not following notes */
+   if (MT_FX(m) && (id == P_AMP + W_DEC || id == P_AMP + W_REL)) return 127;   /* an effect: the envelope held open */
    if (id < P_LFO) return knob_def[id / 8 - 1][id % 8];
    if (id < P_LEVEL) return lfo_def[(id - P_LFO) % 8];
    if (id >= P_ASSIGN) return assign_def[id - P_ASSIGN];
@@ -199,7 +198,7 @@ typedef struct {
    bool settled, quick, reload;       /* quick: assigned by POLY, so the machine starts from its init */
    bool gate;                         /* a MIDI note started the AMP, so its release ends it */
    /* the keys held, in the order pressed; the note sounding; the frame's news */
-   int held[128], nheld, note;
+   int held[128], nheld, note;        /* note -1: none yet, so start_note */
    int vel, key;                      /* KIT ASSIGN's controllers: the last note-on's velocity, the note sounding (0 until one) */
    unsigned pending;
    int32_t y[2][MT_FRAMES];
@@ -218,6 +217,7 @@ typedef struct Plugin {
    const clap_host_t *host;
    struct Plugin *next;               /* the process's other instances (main thread) */
    int machine;
+   _Atomic int start_note;            /* the track's note until one is played */
    _Atomic uint64_t value[NPARAM];    /* parameter values (double bits): host thread and audio thread */
    _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, SPD's and DTIM's by the tempo or the bar */
    _Atomic bool text_due;             /* DEP's by DEL, which may be automated: the host is asked to look a few times a second */
@@ -278,6 +278,13 @@ static double echo_whole(double dtim) { return (((knob_word(dtim) + 0x8000) >> 1
 static double echo_ms(double whole, double bpm) { return 24.0 * 240000.0 * whole / tick_of(bpm); }
 #define ECHO_MS 30.0   /* below it an echo reads in ms: it runs into the sound, too close to be heard as a note value */
 
+/* An effect starts on note 0, as the unit's tracks do, where the key tracking moves nothing one hears. The instruments play no
+ * note before their first; they, and the effects saved before 0.15.0, start on C4. */
+static int start_of(int machine, int state_version) { return MT_FX(machine) && state_version >= 7 ? 0 : 60; }
+static int32_t pitch_word(const Plugin *s, const Voice *v) {
+   return ((v->note < 0 ? atomic_load_explicit(&s->start_note, memory_order_relaxed) : v->note) << 11) / 12;
+}
+
 /* The machine's own start, which on the unit is long over by the first note:
  * an FX machine's mute or gain ramp, run on silence. */
 static void machine_start(Plugin *s, Voice *v) {
@@ -291,7 +298,7 @@ static void machine_start(Plugin *s, Voice *v) {
       memcpy(t->in, in, sizeof in);
       memcpy(t->ext, ext, sizeof ext);
       mt_machine_init(t, syn);
-      for (int n = 0; n < start[s->machine - MT_THRU]; ++n) mt_fx(t, syn, (v->note << 11) / 12 + 340, x);
+      for (int n = 0; n < start[s->machine - MT_THRU]; ++n) mt_fx(t, syn, pitch_word(s, v) + 340, x);
    } else if (s->machine == MT_NOIS)
       for (int n = 0; n < NOIS_START; ++n) mg_block(&t->gnd, syn, 0, x);
    else if (s->machine == MT_ENS) {
@@ -364,7 +371,7 @@ static void control_frame(Plugin *s, Voice *v) {
    const int32_t tick = tick_of(s->tempo);
    h->word[W_TICK] = tick;
    h->word[W_RECIP] = 0x800000 / tick;
-   h->word[W_PITCH] = (v->note << 11) / 12;
+   h->word[W_PITCH] = pitch_word(s, v);
    h->word[W_MTUNE] = mf_master_tune((int)lrint(clamp(value(s, P_MTUNE) * 10, 4000, 4999)));
    h->word[W_ROUTE] = 1 | (MT_FX(s->machine) ? MT_INP_AB : 0) | (value(s, P_LPKEY) >= 0.5 ? MT_LP_KEY : 0) | (value(s, P_HPKEY) >= 0.5 ? MT_HP_KEY : 0);
    const unsigned news = v->pending;
@@ -518,7 +525,7 @@ static void reset(Plugin *s) {
       Voice *v = &s->voice[i];
       v->settled = v->quick = v->reload = v->gate = false;
       v->nheld = 0;
-      v->note = 60;
+      v->note = -1;
       v->vel = v->key = 0;
       v->pending = 0;
    }
@@ -1304,7 +1311,9 @@ static const clap_plugin_params_t params = {params_count, params_info, params_ge
  * 16-step pattern: the trig mask and every step's locks; version 3 adds NOTE ENDS
  * LOCK. Version 4 (0.5.0) holds 64 steps: the trig mask (8 bytes), length, speed
  * and every step's locks. Version 5 (0.6.0) adds KIT ASSIGN's 12 parameters.
- * Version 6 (0.8.4) ends with the editor's width (2 bytes), 0 for the default. */
+ * Version 6 (0.8.4) ends with the editor's width (2 bytes), 0 for the default.
+ * Version 7 (0.15.0) is the same, of an effect that starts on note 0. One that came with an older state
+ * starts on C4 for good, and is still saved as version 6: it sounds as it was saved. */
 #define STATE_V1 (8 + 8 * 61)
 #define STATE_16(n) (8 + 8 * (n) + 2 + 16 * MT_LOCKS)
 #define STATE_64(n) (8 + 8 * (n) + 10 + MT_STEPS * MT_LOCKS)
@@ -1319,7 +1328,7 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
    const Plugin *s = p->plugin_data;
    uint8_t buf[STATE_V6] = {0};
    memcpy(buf, machines[s->machine].magic, 4);
-   buf[7] = 6;
+   buf[7] = MT_FX(s->machine) && !atomic_load_explicit(&s->start_note, memory_order_relaxed) ? 7 : 6;
    for (int i = 0; i < NPARAM; ++i)
       for (int b = 0; b < 8; ++b) buf[8 + 8 * i + b] = (uint8_t)(to_bits(value(s, i)) >> (8 * b));
    uint8_t *pat = buf + 8 + 8 * NPARAM;
@@ -1362,7 +1371,7 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
    }
    if (got < 8 || memcmp(buf, machines[s->machine].magic, 4) || buf[4] || buf[5] || buf[6]) return false;
    const int version = buf[7];
-   if (version < 1 || version > 6) return false;
+   if (version < 1 || version > (MT_FX(s->machine) ? 7 : 6)) return false;
    const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : NPARAM;
    if (got != (uint64_t)(version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : STATE_V6)) return false;
    double v[NPARAM];
@@ -1394,6 +1403,7 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       if (s->gui_w) gui_fit(s->gui_w, &s->gui_w, &s->gui_h);
    }
    for (int i = 0; i < NPARAM; ++i) set_value(s, i, v[i]);
+   atomic_store_explicit(&s->start_note, start_of(s->machine, version), memory_order_relaxed);
    atomic_store_explicit(&s->ui.trig, trig, memory_order_relaxed);
    atomic_store_explicit(&s->ui.length, (int8_t)length, memory_order_relaxed);
    atomic_store_explicit(&s->ui.speed, (int8_t)speed, memory_order_relaxed);
@@ -1735,6 +1745,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    if (!s) return NULL;
    s->host = host;
    s->machine = m;
+   atomic_init(&s->start_note, start_of(m, 7));
    s->tempo = 120.0;
    s->rate = NATIVE;
    for (int i = 0; i < NPARAM; ++i) atomic_init(&s->value[i], to_bits(def_of(m, i)));
