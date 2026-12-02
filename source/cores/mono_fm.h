@@ -283,7 +283,8 @@ static void mf_lowpass(int32_t *state, int32_t c, int32_t x[MF_N]) {
    *state = mf_sat(a);
 }
 
-/* k (the part of a level knob above 64) feeds the operator's last sample back in, x 32. */
+/* k (the part of a level knob above 64) adds the operator's sample before, x 32 as words (16 k as fractions): louder, up to
+ * 8.9 times. Not fed back: the sample added is the one in, not the one out. */
 static void mf_feedback(int32_t *state, int32_t k, int32_t x[MF_N]) {
    int32_t prev = *state;
    for (int i = 0; i < MF_N; ++i) {

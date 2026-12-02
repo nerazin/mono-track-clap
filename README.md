@@ -171,7 +171,7 @@ now, and a violet arc shows what the host's modulation adds.
 
 A knob's or slider's value lights up under the pointer. Double-click it to type
 a new value, in any form the knob reads: a number, a name (RND, AMP, VOL, 1OCT),
-a ratio (3/2, 1/8), Hz, on SPD and DTIM a length (1/4, 1/8T, 250 ms), or any unit the knob shows (8 Hz, −20 dB, 2:1, ×2). Enter or a click elsewhere takes it, Esc drops it, and
+a ratio (3/2, 1/8), Hz, on SPD and DTIM a length (1/4, 1/8T, 250 ms), or any unit the knob shows (8 Hz, −20 dB, 2:1, +2 oct). Enter or a click elsewhere takes it, Esc drops it, and
 text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. A double-click elsewhere on a knob resets it.
 
@@ -218,7 +218,7 @@ filter envelope and the LFOs, and ends locks.
 Trigs are not recorded, since they play no notes yet.
 
 **VEL** and **KEY SETUP** are the unit's KIT ASSIGN window, its KEY VEL and KEY
-TRK tabs. Each opens a small window over the LFO page with two rows of **PAGE**,
+TRK tabs. Each opens a small window over the LFO page and its tabs with two rows of **PAGE**,
 **DEST** and **ADD**. KEY's also has **HPF** and **LPF**, the filters' key
 tracking. Click SETUP again, the ×, or anywhere outside the window to close it.
 While a window is open, the rest of the editor ignores the mouse.
@@ -228,6 +228,7 @@ parameter that PAGE and DEST pick, as the unit does:
 - **PAGE and DEST** read as an LFO's. PTCH's DEST is the range.
 - **ADD** runs from −64 to +63. At velocity or note 127 and ADD +63 a parameter
   moves 125 steps, and PTCH moves by about its range: 1/12 is +1.007 semitones.
+  On PTCH its text has how far it moves the pitch at velocity or note 127, as `+63 (+12.1 st)`.
 - **Defaults** are a cleared kit's: VEL row 1 on AMP VOL, KEY row 1 on the
   first SYN knob, both rows 2 on PTCH 1/12, all at ADD 0, so nothing changes
   until ADD is turned. HPF and LPF are on.
@@ -378,6 +379,9 @@ The LFO controls:
 - **TRIG**: FREE, TRIG, HOLD, ONE, HALF. A note is the LFO trig.
 - **WAVE**: TRI, ITRI, SAW, ISAW, SQR, ISQR, EXP, IEXP, RMP, IRMP, RND.
 - **MULT**: 1X to 64X. **SPD**, **INTL** and **DPTH**: 0–127.
+- **DPTH on PTCH** has how far the LFO moves the pitch beside its number, by DEST's range, as `127 (±3.07 st)`; below a semitone in cents.
+  127 is ±26 ct at 1/12, ±51 ct at 2/12, ±1.79 st at 7/12, ±3.07 st at 1OCT, and twice that for each range above, to ±49.1 st at 16OC.
+  EXP and RMP only raise it (`+`), IEXP and IRMP only lower it (`−`), and RND goes half as far. It goes by DEST as it sounds, and by PAGE and WAVE as stored.
 
 SPD's text has the LFO's cycle beside the number, in the host as `64 (2 bars)` and in the editor on a
 second line. One cycle lasts 512 / (SPD × MULT) beats:
@@ -466,13 +470,13 @@ AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and
 | AMP PORT | a note value, the same for any interval | off | 17.3 ms | ≈1/8T | ≈3/4 | ≈6.76 bars |
 | FILT BASE, HPF off | Hz: where the high-pass is | 3.64 | 29.1 | 466 | 7.46k | 21.0k |
 | FILT WDTH, LPF off | Hz: where the low-pass is, WDTH above BASE | 3.64 | 29.1 | 466 | 7.46k | open |
-| FILT BASE, HPF on | times the note's frequency | ×0.25 | ×4.00 | ×64.0 | ×1024 | ×8192 |
-| FILT WDTH, LPF on | the same | ×0.25 | ×4.00 | ×64.0 | ×1024 | open |
+| FILT BASE, HPF on | octaves above the note | −2.00 | +2.00 | +6.00 | +10.0 | +13.0 |
+| FILT WDTH, LPF on | the same | −2.00 | +2.00 | +6.00 | +10.0 | open |
 | FILT DEC | time from full to nothing, in a straight line | 23.2 ms | 142 ms | 862 ms | 5.26 s | holds |
 | FILT BOFS, WOFS | octaves the envelope at full moves them | −14.0 | −3.50 | 0 | +3.50 | +13.6 |
 
-- **BASE and WDTH** read in Hz or to the note, each by its own switch, HPF and LPF in KEY SETUP. Eight steps are an octave. To the note, BASE 16 is the note itself,
-  24 the octave above, 32 its fourth harmonic. The envelope's BOFS and WOFS are not in them. WDTH's text follows BASE, its locks and modulation too.
+- **BASE and WDTH** read in Hz or in octaves from the note, each by its own switch, HPF and LPF in KEY SETUP. Eight steps are an octave. From the note, BASE 16 is the note itself (`0 oct`),
+  24 the octave above, 32 two octaves, its fourth harmonic. The envelope's BOFS and WOFS are not in them. WDTH's text follows BASE, its locks and modulation too.
 - **The filter goes from 3.64 Hz to 21 kHz**, so BASE 0 to 8 are one place without the tracking, and so is all from 108. WDTH reads `open` where the low-pass is at its top; with the tracking,
   where it is on every note.
 - **HOLD and PORT** follow the host's tempo and bar as DTIM does, and read in ms under 30 ms. HOLD counts in blocks and comes up to 1 ms short.
@@ -480,9 +484,42 @@ AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and
 - **AMP DEC and REL**, measured: at 126 the sound is down by 60 dB after 91 s. The formula says 112, but the DSP cuts each step off to 24 bits.
 - **No value:** PAN, HPQ and LPQ.
 
+So has EFX on every machine (DTIM as above), and the synth machines' SYN:
+
+| Knob | Shows | 0 | 32 | 64 | 96 | 127 |
+|---|---|---:|---:|---:|---:|---:|
+| EQF | Hz | 31.6 | 160 | 810 | 4.11k | 19.8k |
+| EQG | dB at EQF; 63 is flat, not 64 | −29.6 | −14.6 | +0.9 | +20.8 | +36.0 |
+| SRR | kHz it samples at | off | 9.37 | 5.21 | 3.67 | 2.81 |
+| DSND | dB of the send; from 64 up it is ping-pong | 0.0 | −12.0 | off | −12.0 | −0.3 |
+| DFB | % that comes back; above 100 it grows | 0.0 | 50.0 | 100 | 150 | 198 |
+| DBAS | Hz where the echo's high-pass is 3 dB below its top | 15.5 | 104 | 693 | 4.25k | 9.76k |
+| DWID | Hz where its low-pass is 3 dB down, at DBAS + DWID: with DBAS 0 | 15.5 | 104 | 695 | 4.70k | open |
+| TUNE, all but NOIS | cents | −200 | −100 | 0 | +100 | +197 |
+| SAW, PULS UNIL | dB against the main oscillator | −∞ | −12.0 | −6.0 | −2.5 | −0.1 |
+| SAW, PULS SUB1, SUB2 | dB against their own top | −∞ | −12.0 | −6.0 | −2.5 | −0.1 |
+| SAW UNIW | cents the two go down and up | 0 | −13/+14 | −27/+27 | −40/+41 | −53/+55 |
+| PULS UNIW | cents either way | 0 | ±6.8 | ±14 | ±20 | ±27 |
+| PULS, ENS PW | % of the cycle | 1.0 | 25.5 | 50.0 | 74.5 | 98.2 |
+| PULS PWAD | Hz the width goes there and back; under 0.1 Hz the period | stopped | 0.67 | 1.35 | 2.02 | 2.67 |
+| FM+ STAT 1FIN | times 1FRQ's ratio | ×0.750 | ×0.875 | ×1.000 | ×1.125 | ×1.246 |
+| FM+ STAT 2VOL, DYN 1VOL | dB against 64 | −∞ | −12.0 | 0.0 | +14.0 | +19.0 |
+| FM+ 1ENV, 2ENV, 3ENV | to 64 dB against its top; above, the time its envelope falls by 60 dB | −∞ | −12.0 dB | 0.0 dB | 639 ms | 41.4 ms |
+| FM+ STAT, PAR TONE | Hz where the modulators are 3 dB down | 20.0 | 134 | 894 | 5.98k | 37.7k |
+
+- **SRR** reads what it samples at, which its images show. A block's first sample comes early, since the phase it carries over loses half of its fraction, so that is
+  0.1 to 2.5% more than 44.1 kHz / (1 + 0.1172 × SRR). Some neighbours have the same rate.
+- **DWID's** text follows DBAS, its locks and modulation too. A level typed for DSND stays on the side DSND is on; from 0.0 it goes up.
+- **TONE** is a low-pass behind each operator and another on their sum, both at 88.2 kHz.
+- **2VOL and 1VOL** go up as a square to 64. Above it each adds the operator's sample before, 16 × (knob − 64) / 128 times, so the operator gets louder,
+  up to +19 dB at 127. Measured up to a 1.9 kHz operator it is within 0.02 dB, except at 127 on that one, which clips and comes 0.5 dB short. 1VOL's text leaves out 1VEN's envelope.
+- **The ENVs** have their top at 64. Above it PAR's grow louder as 2VOL does, which their time leaves out.
+- **PW** is without PWAD's sweep, UNIW's inner pair on SAW goes half as far, and EQG, DBAS, DWID and TONE go in whole steps, cut off. SRR and SAW's UNIW round.
+- **No value:** UNIX, SUBX, WAVE, CHRL, CHRW, NOIS's knobs, FM+'s feedbacks and DYN's 1FEN and 1VEN.
+
 Typed, in the editor or the host, a value with its unit picks the knob's nearest tenth, or a whole value that reads the same: `8 Hz`, `1.2k`, `250 ms`, `-20 dB`, `35%`,
-`2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`; on HOLD and PORT a length, as on DTIM (`1/8T`, `250 ms`); on BASE and WDTH to the note
-`x2`, `2x`, `12 st` or `1 oct`; on BOFS and WOFS `-3.5 oct` or `7 st`. One out of reach is refused. A plain number is the knob's own. While a step is held it is that step's lock, a whole number.
+`2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`; on HOLD and PORT a length, as on DTIM (`1/8T`, `250 ms`); on BASE and WDTH from the note
+`1 oct`, `12 st`, or as times its frequency, `x2` or `2x`; on BOFS and WOFS `-3.5 oct` or `7 st`; on TUNE, UNIW, DPTH and ADD `20 ct` or `1 st`. One out of reach is refused. A plain number is the knob's own. While a step is held it is that step's lock, a whole number.
 
 LFO speed, HOLD, the portamento and the delay time all follow the host's tempo. The FX machines' own SPD does not.
 
@@ -616,8 +653,7 @@ the module ASSIGN, but on no remote-control page.
 - The plug-in's own page fill (the editor's LEN and page buttons) is checked by
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
-- The FX plug-ins, the 64-step pattern, the VEL and KEY SETUP windows, typed
-  values, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -677,7 +713,8 @@ those texts against the tables above, typed ones, refused ones, and what the hos
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. And it measures the FX machines' values on the machines: levels, LFO rates, echoes, sweeps, feedback,
 the threshold and ratio, ATK as heard, the gate's hold, the filters' −3 dB points and the notch, all from their sound or their LFOs; DYNAMIX's REL and REVERB's DEC from their coefficients. So it does AMP's and FILT's: the envelopes' times, HOLD and PORT block by block, VOL, LEVEL and
-DIST as levels, and the filters' places by their peaks, with the key tracking on several notes. All three also pass
+DIST as levels, and the filters' places by their peaks, with the key tracking on several notes. And EFX's and the synth machines': the bell's peak and level, SRR's images, the echoes' levels, sides and filters, the detuned
+oscillators and the subs in the spectrum, the pulses' width, each machine's pitch, the FM operators' steps, levels and envelopes and TONE behind them, and how far an LFO of each wave, and ADD, moves the pitch. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

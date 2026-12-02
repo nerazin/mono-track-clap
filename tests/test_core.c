@@ -479,7 +479,7 @@ static void amp_filt(void) {
          w[W_ROUTE] |= k ? MT_HP_KEY : MT_LP_KEY;
          if (k) { w[W_BASE] = 40 << 16; w[W_HPQ] = 120 << 16; }
          else { w[W_WDTH] = 45 << 16; w[W_LPQ] = 120 << 16; }
-         const double times = k ? mu_value(MU_BASE_KEY, w[W_BASE], 0) : mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]);
+         const double times = exp2(k ? mu_value(MU_BASE_KEY, w[W_BASE], 0) : mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]));
          near_to(k ? "BASE to the note" : "WDTH to the note", note, peak_hz(w, hz * times) / (hz * times), 1, 0.012);
       }
    for (int k = 0; k <= 127 * 4; ++k) {   /* the positions themselves, at every quarter of a knob */
@@ -487,10 +487,10 @@ static void amp_filt(void) {
       track_words(w);
       w[W_BASE] = k << 14; w[W_WDTH] = (k * 37 % 509) << 14;
       mt_positions(w, 0, 0, &hp, &lp);
-      near_to("BASE's position", k, mu_value(MU_BASE_KEY, w[W_BASE], 0), exp2(hp / 128.0 - 1), 1e-9);
+      near_to("BASE's position", k, mu_value(MU_BASE_KEY, w[W_BASE], 0), hp / 128.0 - 1, 1e-9);
       near_to("BASE in Hz", k, mu_value(MU_BASE, w[W_BASE], 0), mc_omega(hp < 0 ? 0 : hp > 0x63f ? 0x63f : hp) * 44100 / M_PI, 1e-6);
       if (lp < 0x63f) near_to("WDTH's position", k, mu_value(MU_WDTH, w[W_WDTH], w[W_BASE]), mc_omega(lp) * 44100 / M_PI, 1e-6);
-      if (lp > 0 && lp < 0x63f - 21) near_to("WDTH's position to the note", k, mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]), exp2(lp / 128.0 - 1), 1e-9);
+      if (lp > 0 && lp < 0x63f - 21) near_to("WDTH's position to the note", k, mu_value(MU_WDTH_KEY, w[W_WDTH], w[W_BASE]), lp / 128.0 - 1, 1e-9);
    }
    /* open: a low-pass at its top, on the lowest note too */
    near_to("WDTH open", 0, mu_value(MU_WDTH, 127 << 16, 0), INFINITY, 0);
@@ -506,6 +506,363 @@ static void amp_filt(void) {
       mt_positions(w, 0, key ? 341 : 0, &hp, &below);
       if (!(lp >= 0x63f && below < 0x63f)) near_to("WDTH open from", k + 1, lp, 0x63f, 0);
    }
+}
+
+/* ---- EFX, the LFOs' and KIT ASSIGN's PTCH, and the synth machines ---------------- */
+
+/* The level of a frequency in n samples of x, under a Hann window. */
+static double line(const double *x, int n, double hz, double rate) {
+   double s = 0, c = 0;
+   for (int i = 0; i < n; ++i) {
+      const double v = x[i] * (0.5 - 0.5 * cos(2 * M_PI * i / n)), a = 2 * M_PI * hz / rate * i;
+      s += v * sin(a);
+      c += v * cos(a);
+   }
+   return 4 * hypot(s, c) / n;
+}
+/* Of the frequencies around one, the strongest: from 12 tries, between the points tried. */
+static double strongest(const double *x, int n, double about, double step) {
+   double l[25], best = 0;
+   int at = 0;
+   for (int i = 0; i < 25; ++i) if ((l[i] = line(x, n, about + (i - 12) * step, 44100)) > best) { best = l[i]; at = i; }
+   if (at < 1 || at > 23) return 0;
+   const double a = log(l[at - 1]), b = log(l[at]), c = log(l[at + 1]);
+   return about + (at - 12 + 0.5 * (a - c) / (a - 2 * b + c)) * step;
+}
+/* n samples of a synth machine on a note, after a while. */
+static void machine_run(int m, const int32_t syn[8], int32_t pitch, double *x, int n) {
+   static MonoSwave sw;
+   ms_init(&sw, m - MT_SAW);
+   for (int b = 0; b < 200 + n / 16; ++b) {
+      int32_t y[16];
+      ms_block(&sw, syn, pitch, b == 0, y);
+      if (b >= 200) for (int i = 0; i < 16; ++i) x[(b - 200) * 16 + i] = y[i] / 8388608.0;
+   }
+}
+/* The level of the modulator of an FM+ machine's operator at this frequency, which runs at 88.2 kHz. */
+static double mod_level(int m, const int32_t syn[8], double ratio, double hz) {
+   static MonoFm fm;
+   int32_t mod[MF_N];
+   const mf_acc base = (mf_acc)llrint(hz / ratio / 88200 * 8192 * 16777216);
+   double s = 0, c = 0;
+   mf_init(&fm, m - MT_STAT);
+   fm.env[0] = fm.env[1] = fm.env[2] = MF_ONE;
+   if (m == MT_DYN) fm.env[1] = fm.env[2] = 0;
+   for (int b = 0; b < 1200; ++b) {
+      if (m == MT_STAT) mf_stat(&fm, syn, base, mod); else if (m == MT_PAR) mf_par(&fm, syn, base, mod); else mf_dyn(&fm, syn, base, mod);
+      if (b < 400) continue;
+      for (int i = 0; i < MF_N; ++i) {
+         const double a = 2 * M_PI * hz / 88200 * (b * (double)MF_N + i);
+         s += mod[i] / 8388608.0 * sin(a);
+         c += mod[i] / 8388608.0 * cos(a);
+      }
+   }
+   return 2 * hypot(s, c) / (800 * MF_N);
+}
+/* The level of a sine that went through the delay, once or fed back; side: 1 the other one's, where ping-pong puts it. */
+static double echo_level(const int32_t ctl[MD_CONTROLS], double hz, int side, int echo) {
+   static MonoDelay d;
+   static double y[1 << 16];
+   double s = 0, c = 0;
+   md_reset(&d);
+   md_settle(&d, ctl[MD_TIME], 2880);
+   md_acc time, rate;
+   md_target(ctl[MD_TIME], 2880, &time, &rate);
+   const int far = (int)(time >> 24), n = 3200;
+   for (int b = 0; b < (far * 3 + 6400) / 16 && b < (1 << 12); ++b) {
+      int32_t in[2][16] = {{0}}, out[2][16];
+      for (int i = 0; i < 16; ++i) { const int k = b * 16 + i; in[0][i] = k < 6000 ? (int32_t)lrint(0.05 * 8388607 * sin(2 * M_PI * hz / 44100 * k)) : 0; }
+      md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out);
+      for (int i = 0; i < 16; ++i) y[b * 16 + i] = out[side][i] / 8388608.0;
+   }
+   for (int i = 0; i < n; ++i) {
+      const double v = y[far * echo + 2200 + i], a = 2 * M_PI * hz / 44100 * i;
+      s += v * sin(a);
+      c += v * cos(a);
+   }
+   return 2 * hypot(s, c) / n / 0.05;
+}
+
+static void efx_syn(void) {
+   static double x[1 << 17];
+   int32_t w[MT_WORDS];
+   /* EQF and EQG: the bell's peak, and its level against flat, on the whole track */
+   track_words(w);
+   const double flat = track_sine(w, mu_value(MU_EQF, w[W_EQF], 0), 0.002, 800, 400, NULL);
+   for (int k = 1; k < 128; k += 7) {
+      w[W_EQG] = k << 16 | (k & 8 ? 0xffff : 0);   /* cut off */
+      near_to("EQG", k, 20 * log10(track_sine(w, mu_value(MU_EQF, w[W_EQF], 0), 0.002, 800, 400, NULL) / flat), mu_value(MU_EQG, w[W_EQG], 0), 0.1);
+   }
+   for (int k = 24; k < 112; k += 11) {   /* against flat: the filter has a slope of its own */
+      double l[3];
+      w[W_EQF] = k << 16 | 0x8000;
+      for (int i = 0; i < 3; ++i) {
+         const double hz = mu_value(MU_EQF, w[W_EQF], 0) * exp2((i - 1) / 12.0);
+         for (int j = 0; j < 2; ++j) { w[W_EQG] = j ? 96 << 16 : 63 << 16; const double v = track_sine(w, hz, 0.008, 600, k < 40 ? 2000 : 400, NULL); l[i] = j ? v / l[i] : v; }
+      }
+      for (int i = 0; i < 3; ++i) l[i] = 1 / (l[i] * l[i]);   /* a bell's: near enough a parabola */
+      near_to("EQF", k, 0.5 * (l[0] - l[2]) / (l[0] - 2 * l[1] + l[2]) / 12, 0, 0.004);
+   }
+   near_to("EQF 0", 0, mu_value(MU_EQF, 0, 0), 31.6, 0.05);
+   near_to("EQF 127", 127, mu_value(MU_EQF, 127 << 16, 0), 19769, 1);
+   near_to("EQG 63 is flat", 63, mu_value(MU_EQG, 63 << 16, 0), 0, 1e-9);
+   /* SRR: the rate its images come from, not the step's own; the phase's way is the core's */
+   for (int k = 1; k < 128; k += 6) {
+      static MonoSrrChorus sr;
+      const double rate = mu_value(MU_SRR, k << 16, 0), hz = 0.17 * rate;
+      sr_reset(&sr);
+      for (int b = 0; b < 200 + 1024; ++b) {
+         int32_t io[2][16];
+         for (int i = 0; i < 16; ++i) io[0][i] = io[1][i] = (int32_t)lrint(4e6 * sin(2 * M_PI * hz / 44100 * (b * 16 + i)));
+         sr_srr(&sr, (k << 16) + (k & 1 ? 0x7fff : -0x7fff), io);   /* rounded */
+         if (b >= 200) for (int i = 0; i < 16; ++i) x[(b - 200) * 16 + i] = io[0][i] / 4e6;
+      }
+      const double image = line(x, 16384, rate - hz, 44100), above = line(x, 16384, (rate - hz) + 20, 44100), below = line(x, 16384, (rate - hz) - 20, 44100);
+      if (!(image > 0.02 && image > 20 * above && image > 20 * below)) near_to("SRR", k, image, 0.036, 0.01);
+      near_to("SRR's step", k, 44100 * 65536.0 / sr_step[k] / rate, 0.985, 0.0151);
+   }
+   if (!isinf(mu_value(MU_SRR, 0x7fff, 0)) || isinf(mu_value(MU_SRR, 0x8001, 0))) near_to("SRR off", 0, 0, 1, 0);
+   /* DSND and DFB: one echo against the sound, and against the next; the side */
+   {
+      int32_t ctl[MD_CONTROLS] = {0};
+      ctl[MD_TIME] = 28 << 16; ctl[MD_WIDTH] = 127 << 16; ctl[MD_FEEDBACK] = 0;
+      ctl[MD_SEND] = 0;
+      const double all = echo_level(ctl, 1000, 0, 1);
+      near_to("DSND 0", 0, mu_value(MU_DSND, 0, 0), 0, 1e-9);
+      near_to("the send at 0", 0, all, 1, 0.02);
+      for (int k = 4; k < 128; k += 8 - (k == 124)) {
+         if (k == 64) continue;
+         ctl[MD_SEND] = k << 16;
+         near_to("DSND", k, 20 * log10(echo_level(ctl, 1000, k > 64, 1) / all), mu_value(MU_DSND, k << 16, 0), 0.05);
+         near_to("DSND's other side", k, echo_level(ctl, 1000, k < 64, 1), 0, 1e-6);
+      }
+      ctl[MD_SEND] = 64 << 16;
+      if (!(isinf(mu_value(MU_DSND, 64 << 16, 0)) && echo_level(ctl, 1000, 0, 1) < 1e-6 && echo_level(ctl, 1000, 1, 1) < 1e-6)) near_to("DSND off", 64, 0, 1, 0);
+      ctl[MD_SEND] = 0;
+      for (int k = 0; k < 128; k += 9) {
+         ctl[MD_FEEDBACK] = k << 16 | 0x4000;
+         near_to("DFB", k, 100 * echo_level(ctl, 1000, 0, 2) / echo_level(ctl, 1000, 0, 1), mu_value(MU_DFB, ctl[MD_FEEDBACK], 0), 0.5);
+      }
+      /* DBAS and DWID: the two filters on the echo, against it without them, whose own curves are worked out */
+      ctl[MD_FEEDBACK] = 0;
+      for (int hp = 0; hp < 2; ++hp)
+         for (int k = 24; k < 112; k += 11) {
+            const double beside = hp ? 0 : (k & 1 ? 8.5 : 0);
+            const int32_t by = (int32_t)(beside * 65536), word = (k << 16) - by + 0x8000 - (k & 2 ? 1 : 0x8000);   /* their sum is cut off to k */
+            const double hz = mu_value(hp ? MU_HP : MU_DWID, hp ? k << 16 | 0xffff : word, by);
+            if (hz > 15000) continue;
+            ctl[MD_BASE] = hp ? k << 16 | 0xffff : by;
+            ctl[MD_WIDTH] = hp ? 127 << 16 : word;
+            const double with = echo_level(ctl, hz, 0, 1);
+            ctl[MD_BASE] = hp ? 0 : by;
+            ctl[MD_WIDTH] = 127 << 16;
+            const double without = echo_level(ctl, hz, 0, 1), om = 2 * M_PI * hz / 44100, c = md_coef[127] / 8388608.0, a0 = 1 - md_coef[0] / 8388608.0;
+            const double open = c / sqrt(1 + (1 - c) * (1 - c) - 2 * (1 - c) * cos(om));
+            const double low = (1 + a0) / 2 * sqrt((2 - 2 * cos(om)) / (1 + a0 * a0 - 2 * a0 * cos(om)));
+            near_to(hp ? "DBAS" : "DWID", k, 20 * log10(with / without * (hp ? low : open)), -3.01, hz < 150 ? 0.4 : 0.1);
+         }
+      near_to("DWID over 127", 0, mu_value(MU_DWID, 90 << 16, 60 << 16), INFINITY, 0);
+   }
+   /* DPTH on PTCH: how far an LFO moves word 30, as the glide reads it, by wave and range; ADD: the same for velocity or key 127 */
+   static MtHost h;
+   const int32_t rest = 64 << 16;
+   for (int wave = 0; wave < 11; ++wave)
+      for (int range = 0; range < 8; ++range) {
+         const int depth = 127 - 9 * range;
+         memset(&h, 0, sizeof h);
+         h.raw[0][L_DEST] = range * 16;
+         h.raw[0][L_WAVE] = (wave * 128 + 10) / 11;
+         h.raw[0][L_SPD] = 40;
+         h.raw[0][L_DPTH] = depth;
+         mt_host_reset(&h);
+         h.word[W_TICK] = 2880;
+         int32_t lo = rest, hi = rest;
+         for (int b = 0; b < 60000; ++b) {
+            mt_host_frame(&h, NULL);
+            lo = h.block[W_PMOD] < lo ? h.block[W_PMOD] : lo;
+            hi = h.block[W_PMOD] > hi ? h.block[W_PMOD] : hi;
+         }
+         MfPitch p;
+         double st[2];
+         for (int j = 0; j < 2; ++j) {
+            mf_pitch_reset(&p, 0x3000);
+            const int at = mf_pitch(&p, 0x3000, 64 << 16, 0, 2880, j ? hi : lo, 0);
+            mf_pitch_reset(&p, 0x3000);
+            st[j] = (at - mf_pitch(&p, 0x3000, 64 << 16, 0, 2880, rest, 0)) * 12 / 2048.0;
+         }
+         const MuKind kind = wave < 6 ? MU_DPTH : wave == 10 ? MU_DPTH_RND : wave & 1 ? MU_DPTH_DOWN : MU_DPTH_UP;
+         const double want = mu_value(kind, depth << 16, range << 16), slack = 0.012 + 0.03 * fabs(want);
+         if (kind == MU_DPTH || kind == MU_DPTH_RND) {
+            near_to("DPTH up", 10 * wave + range, st[1], want, kind == MU_DPTH_RND ? slack + 0.08 * want : slack);
+            near_to("DPTH down", 10 * wave + range, st[0], -want, kind == MU_DPTH_RND ? slack + 0.08 * want : slack);
+            if (st[1] > want + 0.012 || st[0] < -want - 0.012) near_to("DPTH's reach", 10 * wave + range, fmax(st[1], -st[0]), want, 0);
+         } else {
+            near_to("DPTH's side", 10 * wave + range, want > 0 ? st[1] : st[0], want, slack);
+            near_to("DPTH's other side", 10 * wave + range, want > 0 ? st[0] : st[1], 0, 0.012);
+         }
+      }
+   for (int range = 0; range < 8; ++range)
+      for (int add = -64; add < 64; add += 9 - (add == 62)) {
+         memset(&h, 0, sizeof h);
+         h.assign[3] = (MtAssign){0, range, mt_assign_value(127, 0, range, add)};
+         mt_host_reset(&h);
+         mt_host_rebuild(&h, NULL);
+         near_to("ADD", 1000 * range + add, (h.block[W_PMOD] - rest) / 65536.0 * 2 * 0xb000 / 256 * 12 / 2048, mu_value(MU_ADD, (add + 64) << 16, range << 16), 1e-6);
+      }
+   /* TUNE: each machine's own frequency */
+   for (int k = 0; k < 128; k += 9 - (k == 126)) {
+      static MonoTrack t;
+      double hz[2][MT_DYN + 1];
+      for (int j = 0; j < 2; ++j)
+         for (int m = 0; m <= MT_DYN; ++m) {
+            track_words(w);
+            w[W_ROUTE] = 1;
+            w[W_PITCH] = (57 << 11) / 12;
+            w[W_SYN + 7] = j ? k << 16 : 64 << 16;
+            mt_reset(&t, m, w[W_PITCH]);
+            for (int b = 0; b < 20; ++b) {
+               int32_t out[2][16];
+               w[W_NOTE] = b ? 0 : 0x81;
+               mt_block(&t, w, out);
+            }
+            hz[j][m] = m == MT_SIN ? t.gnd.step : m == MT_SAW ? t.sw.freq[0] : m == MT_PULS ? t.sw.sub_inc[0] : m == MT_ENS ? t.sw.freq[0] : t.fm.car.inc;
+         }
+      for (int m = 0; m <= MT_DYN; ++m)
+         if (m != MT_NOIS) near_to("TUNE", 1000 * m + k, 1200 * log2(hz[1][m] / hz[0][m]), mu_value(mu_kind(m, 7), k << 16, 0), 0.7);
+   }
+   /* SAW's and PULS's UNIW: the two detuned ones, in the machine's 5th harmonic; UNIL, SUB1 and SUB2: their levels */
+   for (int m = MT_SAW; m <= MT_PULS; ++m) {
+      const int32_t pitch = 0x4000;
+      int32_t syn[8] = {127 << 16, 0, 0, 0, 0, 0, 0, 0};
+      if (m == MT_PULS) syn[4] = 20 << 16;
+      const double hz = ms_freq(pitch) / 16777216.0 / 8388608.0 * 0x17c6f9 * 44100 / 8192;   /* as the sub-sines have it */
+      for (int k = 23; k < 128; k += 13) {
+         syn[1] = (k << 16) + (k & 4 ? 0x7000 : -0x7000);   /* SAW rounds it */
+         machine_run(m, syn, pitch, x, 1 << 16);
+         const double up = mu_value(mu_kind(m, 1), syn[1], 0), down = 1200 * log2(2 - exp2(-up / 1200));
+         const double main5 = strongest(x, 1 << 16, strongest(x, 1 << 16, 5 * hz, 0.5), 0.1);
+         near_to("UNIW up", 1000 * m + k, 1200 * log2(strongest(x, 1 << 16, main5 * exp2(up / 1200), 0.1) / main5), up, 0.15);
+         near_to("UNIW down", 1000 * m + k, -1200 * log2(strongest(x, 1 << 16, main5 * exp2(-down / 1200), 0.1) / main5), down, 0.15);
+      }
+      syn[1] = 100 << 16;
+      const double up = mu_value(mu_kind(m, 1), syn[1], 0);
+      const int sub[2] = {m == MT_SAW ? 5 : 2, m == MT_SAW ? 6 : 3};
+      double full[3] = {1, 1, 1};
+      for (int k = 127; k > 10; k -= 14) {
+         syn[0] = syn[sub[0]] = k << 16;
+         syn[sub[1]] = k << 16;
+         machine_run(m, syn, pitch, x, 1 << 16);
+         const double main5 = strongest(x, 1 << 16, strongest(x, 1 << 16, 5 * hz, 0.5), 0.1);
+         const double level[3] = {line(x, 1 << 16, main5 * exp2(up / 1200), 44100), line(x, 1 << 16, hz / 2, 44100), line(x, 1 << 16, hz / 4, 44100)};
+         for (int j = 0; j < 3; ++j) {
+            if (k == 127) full[j] = level[j] / (127 / 128.0);
+            near_to(j ? j == 1 ? "SUB1" : "SUB2" : "UNIL", 1000 * m + k, 20 * log10(level[j] / full[j]), mu_value(mu_kind(m, j ? sub[j - 1] : 0), k << 16, 0), 0.1);
+         }
+      }
+      /* UNIL's 0 dB is the main one's own level */
+      syn[0] = 0x7fffff; syn[sub[0]] = syn[sub[1]] = 0;
+      machine_run(m, syn, pitch, x, 1 << 16);
+      const double main5 = strongest(x, 1 << 16, strongest(x, 1 << 16, 5 * hz, 0.5), 0.1);
+      near_to("UNIL's top", m, 20 * log10(line(x, 1 << 16, main5 * exp2(up / 1200), 44100) / line(x, 1 << 16, main5, 44100)), 0, 0.2);
+   }
+   /* PW on PULS and ENS: how much of the time the wave is up, or down; PWAD: how often it goes up and down */
+   for (int m = MT_PULS; m <= MT_ENS; ++m)
+      for (int k = 8; k < 128; k += 17) {
+         int32_t syn[8] = {0};
+         syn[4] = k << 16;
+         if (m == MT_ENS) { syn[3] = 0x7fffff; syn[0] = syn[1] = syn[2] = 64 << 16; }   /* a pulse; the others are in unison: off */
+         machine_run(m, syn, m == MT_ENS ? 0x2800 : 0x2000, x, 1 << 16);
+         double steep = 0;
+         int up = 0;
+         bool is = false;
+         for (int i = 1; i < 1 << 16; ++i) steep = fmax(steep, fabs(x[i] - x[i - 1]));
+         for (int i = 1; i < 1 << 16; ++i) {   /* from edge to edge: its tops slope */
+            if (fabs(x[i] - x[i - 1]) > 0.5 * steep) is = x[i] > x[i - 1];
+            up += is;
+         }
+         near_to("PW", 1000 * m + k, 100.0 * (m == MT_ENS ? (1 << 16) - up : up) / (1 << 16), mu_value(MU_PW, syn[4], 0), 0.5);   /* ENS's is the time it is down */
+      }
+   for (int k = 20; k < 128; k += 35) {
+      static MonoSwave sw;
+      int32_t syn[8] = {0, 0, 0, 0, 64 << 16, k << 16, 0, 0}, y[16];
+      double was = 0, first = -1, last = 0;
+      int n = 0;
+      ms_init(&sw, MT_PULS - MT_SAW);
+      const int frames = 2756 * 8 / 64;   /* 64 blocks each, for 8 s */
+      for (int f = 0; f < frames; ++f) {
+         int up = 0;
+         for (int b = 0; b < 64; ++b) {
+            ms_block(&sw, syn, 0x4800, 0, y);
+            for (int i = 0; i < 16; ++i) up += y[i] > 0;
+         }
+         const double duty = up / 1024.0 - 0.5;
+         if (f > 10 && was < 0 && duty >= 0) {
+            last = f - duty / (duty - was);
+            if (first < 0) first = last; else ++n;
+         }
+         was = duty;
+      }
+      near_to("PWAD", k, n / ((last - first) * 1024 / 44100) / mu_value(MU_PWAD, k << 16, 0), 1, 0.02);
+   }
+   if (mu_value(MU_PWAD, 0, 0) != 0 || !(mu_value(MU_PWAD, 1 << 16, 0) > 0)) near_to("PWAD 0", 0, 1, 0, 0);
+   /* FM+: 1FIN on the operator's own steps; 2VOL, 1VOL and the xENVs below the centre by level, above it by how their envelope falls; TONE */
+   for (int k = 0; k < 128; k += 9 - (k == 126)) {
+      double step[2];
+      for (int j = 0; j < 2; ++j) {
+         static MonoFm fm;
+         int32_t syn[8] = {60 << 16, j ? k << 16 : 64 << 16, 0, 0, 0, 0, 64 << 16, 0}, out[16];
+         mf_init(&fm, MF_STAT);
+         for (int b = 0; b < 10; ++b) mf_block(&fm, syn, 0x2000, !b, out);
+         const mf_acc from = fm.fbo.phase;
+         mf_block(&fm, syn, 0x2000, 0, out);
+         step[j] = (double)(((fm.fbo.phase - from) % ((mf_acc)0x2000 << 24) + ((mf_acc)0x2000 << 24)) % ((mf_acc)0x2000 << 24));
+      }
+      near_to("1FIN", k, step[1] / step[0], mu_value(MU_FINE, k << 16, 0), 1e-4);
+   }
+   static const struct { int m, id; } oper[] = {{MT_STAT, 5}, {MT_STAT, 2}, {MT_PAR, 1}, {MT_PAR, 3}, {MT_PAR, 5}, {MT_DYN, 2}, {MT_DYN, 5}};
+   for (unsigned i = 0; i < sizeof oper / sizeof oper[0]; ++i) {
+      int32_t syn[8] = {0};
+      const int m = oper[i].m, id = oper[i].id, env = m == MT_PAR ? id / 2 : 0;
+      for (int j = 0; j < 8; j += 2) if (m != MT_STAT || j == 0 || j == 4) syn[j] = 80 << 16;   /* ratios */
+      if (m == MT_STAT) { syn[1] = 64 << 16; syn[2] = syn[5] = 0; }
+      if (m == MT_DYN) { syn[0] = 64 << 16; syn[1] = syn[3] = 64 << 16; syn[2] = syn[5] = syn[6] = 0; syn[4] = 64 << 16; }
+      syn[6] = m == MT_DYN ? 0 : 100 << 16;
+      syn[id] = 64 << 16;
+      const double ratio = m == MT_DYN ? 1 : mf_ratio_of(80 << 16) / 1048576.0, full = mod_level(m, syn, ratio, 700);
+      near_to("an operator's top", i, full > 0.01, 1, 0);
+      for (int k = 4; k <= 64; k += 12) {
+         syn[id] = k << 16;
+         near_to(id == 5 && m == MT_STAT ? "2VOL" : "1ENV", 1000 * i + k, 20 * log10(mod_level(m, syn, ratio, 700) / full), mu_value(mu_kind(m, id), k << 16, 0), 0.15);
+      }
+      if (mu_kind(m, id) == MU_OPER) {   /* above the centre louder, by the sample before added in */
+         for (int k = 64; k < 128; k += 7 - (k == 120)) {
+            syn[id] = k << 16 | (k & 1) * 0x8000;
+            near_to("an operator above its centre", 1000 * i + k, 20 * log10(mod_level(m, syn, ratio, 700) / full), mu_value(MU_OPER, syn[id], 0), 0.02);
+         }
+         continue;
+      }
+      for (int k = 70; k < 128; k += 8) {
+         static MonoFm fm;
+         int32_t mod[MF_N];
+         long n = 0;
+         mf_init(&fm, m - MT_STAT);
+         syn[id] = k << 16 | 0x8000;
+         fm.env[env] = MF_ONE;
+         const double want = mu_value(MU_ENV, syn[id], 0);
+         if (want > 200000) continue;   /* minutes */
+         for (; fm.env[env] > MF_ONE / 1000; ++n) { if (m == MT_STAT) mf_stat(&fm, syn, 1 << 20, mod); else if (m == MT_PAR) mf_par(&fm, syn, 1 << 20, mod); else mf_dyn(&fm, syn, 1 << 20, mod); }
+         near_to("an envelope's fall", 1000 * i + k, n * 16 / 44.1, want, 1.1 * 16 / 44.1 + 0.002 * want);
+      }
+   }
+   for (int m = MT_STAT; m <= MT_PAR; ++m)
+      for (int k = 10; k < 112; k += 10) {   /* two poles at 88.2 kHz, behind an operator that is differentiated */
+         int32_t syn[8] = {0};
+         syn[m == MT_STAT ? 4 : 0] = 80 << 16;
+         syn[m == MT_STAT ? 5 : 1] = 64 << 16;
+         syn[6] = k << 16 | 0xffff;
+         const double hz = mu_value(MU_TONE, syn[6], 0), level = mod_level(m, syn, mf_ratio_of(80 << 16) / 1048576.0, hz) / (2 * sin(M_PI * hz / 88200));
+         near_to("TONE", 1000 * m + k, 20 * log10(level), -3.01, hz < 100 ? 0.2 : 0.05);
+      }
 }
 
 int main(void) {
@@ -595,6 +952,7 @@ int main(void) {
       }
    bad |= units();
    amp_filt();
+   efx_syn();
    bad |= units_bad;
    puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the knobs do what their texts say");
    return bad;

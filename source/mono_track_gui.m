@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_16_0
+#define MTEditorView MonoTrackEditorView_0_17_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -398,12 +398,12 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       const NSRect r = [self setupRect:w];
       for (int k = 0; k < 6; ++k)
          [self add:C_KNOB id:P_ASSIGN + 6 * w + k section:S_VEL + w
-              rect:NSMakeRect(r.origin.x + 8 + 54 * (k % 3), r.origin.y + 30 + 100 * (k / 3), 54, 100) label:NULL];
+              rect:NSMakeRect(r.origin.x + 8 + 54 * (k % 3), r.origin.y + 42 + 104 * (k / 3), 54, 104) label:NULL];
       [self add:C_CLOSE id:w section:S_VEL + w rect:NSMakeRect(NSMaxX(r) - 28, r.origin.y + 4, 22, 22) label:NULL];
    }
    const NSRect key = [self setupRect:1];
-   [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 58, 64, 44) label:"HPF"];
-   [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 158, 64, 44) label:"LPF"];
+   [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 70, 64, 44) label:"HPF"];
+   [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 174, 64, 44) label:"LPF"];
    return self;
 }
 
@@ -417,7 +417,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (int)paramOf:(const Ctl *)c { return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id; }
 - (double)base:(int)ident { double v = 0; _params->get_value(_p, (clap_id)ident, &v); return v; }
 /* A setup window, over the LFO page, its right edge by the track column. */
-- (NSRect)setupRect:(int)w { const CGFloat width = w ? 254 : 178; return NSMakeRect(1214 - width, 34, width, 232); }   /* down to the panels' bottom */
+- (NSRect)setupRect:(int)w { const CGFloat width = w ? 254 : 178; return NSMakeRect(1214 - width, 12, width, 254); }   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
 - (BOOL)visible:(const Ctl *)c { return c->section < S_VEL || c->section - S_VEL == _setup; }
 - (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&_ui->lock[step][ident], memory_order_relaxed); }
@@ -1278,7 +1278,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
          h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
-      if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL, WDTH's from BASE and a switch; or it is hidden */
+      if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL, WDTH's from BASE and a switch, DPTH's from DEST and so on; or it is hidden */
          char t[CLAP_NAME_SIZE];
          [self valueOf:c text:t];
          h = mixText(h, t);

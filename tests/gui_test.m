@@ -37,7 +37,8 @@
  *    reads 0.0 at 64 and takes a typed -6
  *  - every FX machine's knobs have what they do in real units on a second line, which fits; DEP's follows DEL, a held lock of
  *    it, a sounding one and its modulation; a text with a unit typed picks the nearest value, or locks it; AMP's and FILT's
- *    likewise, WDTH's following BASE and the key tracking's switch, and TRK LV's dB beside its number
+ *    likewise, WDTH's following BASE and the key tracking's switch, and TRK LV's dB beside its number; EFX's and the synth
+ *    machines' too, DWID's following DBAS; DPTH's and ADD's only on PTCH, following DEST, also in the SETUP windows
  *  - Hide Precise Values: every editor and every host's texts at once, but the unit's own; kept in the settings file beside
  *    what else is there; a change of the file from elsewhere is followed; what cannot be saved changes nothing
  *  - the size: saved in the state but not in a preset, not moved by a load once the editor was
@@ -801,9 +802,9 @@ int main(int argc, char **argv) {
    /* VEL and KEY SETUP: KIT ASSIGN's KEY VEL and KEY TRK tabs in small windows over the LFO page */
    {
       const CGFloat bx = 1224 + 64, velY = 12 + 53 + 29, keyY = 12 + 53 * 2 + 29;   /* the SETUP buttons */
-      const NSRect vw = NSMakeRect(1214 - 178, 34, 178, 232), kw = NSMakeRect(1214 - 254, 34, 254, 232);
+      const NSRect vw = NSMakeRect(1214 - 178, 12, 178, 254), kw = NSMakeRect(1214 - 254, 12, 254, 254);
       CGFloat (^ax)(NSRect, int) = ^CGFloat(NSRect w, int k) { return w.origin.x + 8 + 54 * (k % 3) + 27; };
-      CGFloat (^ay)(NSRect, int) = ^CGFloat(NSRect w, int k) { return w.origin.y + 30 + 100 * (k / 3) + 50; };
+      CGFloat (^ay)(NSRect, int) = ^CGFloat(NSRect w, int k) { return w.origin.y + 42 + 104 * (k / 3) + 50; };
       CHECK(val(P_ASSIGN) == 2 && val(P_ASSIGN + 1) == 5 && val(P_ASSIGN + 2) == 64 && val(P_ASSIGN + 3) == 0 && val(P_ASSIGN + 6) == 1
             && val(P_ASSIGN + 9) == 0 && val(P_LPKEY) == 1 && val(P_HPKEY) == 1, "a cleared kit's VEL and KEY rows");
       double before[NPARAM];
@@ -843,9 +844,9 @@ int main(int argc, char **argv) {
       setp(lfoTrig, before[lfoTrig]);
       /* KEY: its rows and the HPF and LPF switches; VEL's button switches windows; x closes */
       click(bx, keyY);
-      click(kw.origin.x + 180 + 32, kw.origin.y + 58 + 29);
+      click(kw.origin.x + 180 + 32, kw.origin.y + 70 + 29);
       CHECK(val(P_HPKEY) == 0 && val(P_LPKEY) == 1, "HPF off");
-      click(kw.origin.x + 180 + 32, kw.origin.y + 158 + 29);
+      click(kw.origin.x + 180 + 32, kw.origin.y + 174 + 29);
       CHECK(val(P_LPKEY) == 0, "LPF off");
       drag(ax(kw, 5), ay(kw, 5), -30);
       CHECK(val(P_ASSIGN + 11) > 64, "KEY 2 ADD");
@@ -1438,7 +1439,7 @@ int main(int argc, char **argv) {
       dbl(sx, 12 + 53 * 3 + 7);
       type("1oct", enter);
       CHECK(val(P_BEND) == 3, "BEND typed 1oct: %g", val(P_BEND));
-      const CGFloat bx = 1224 + 64, velY = 12 + 53 + 29, wx = 1214 - 178 + 8 + 54 * 2 + 27, wy = 34 + 30 + 87;
+      const CGFloat bx = 1224 + 64, velY = 12 + 53 + 29, wx = 1214 - 178 + 8 + 54 * 2 + 27, wy = 12 + 42 + 87;
       click(bx, velY);
       dbl(wx, wy);
       type("-20", enter);
@@ -2014,14 +2015,15 @@ int main(int argc, char **argv) {
          pump();
       };
       const SEL enter = @selector(insertNewline:), esc = @selector(cancelOperation:);
-      static const char *const fx[7] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger"};
-      static const int lines[7] = {1, 5, 7, 7, 1, 5, 6};   /* knobs of SYN with a second line; 7 of AMP and 6 of FILT have one */
+      enum { MACHINES = 15, ENS = 11 };
+      static const char *const fx[MACHINES] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger", "sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn"};
+      static const int lines[MACHINES] = {1, 5, 7, 7, 1, 5, 6, 1, 0, 5, 7, 2, 5, 5, 3};   /* knobs of SYN with a second line; 7 of AMP, 6 of FILT and all of EFX have one */
       W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
       W.releasedWhenClosed = NO;
       clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
       const clap_plugin_gui_t *g;
       MtUi *ui;
-      for (int f_ = 0; f_ < 7; ++f_) {
+      for (int f_ = 0; f_ < MACHINES; ++f_) {
          char id[64], name[32];
          snprintf(id, sizeof id, "works.reconstruction.monotrack.%s", fx[f_]);
          P = f->create_plugin(f, &host, id);
@@ -2031,7 +2033,7 @@ int main(int argc, char **argv) {
          CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "%s gui", fx[f_]);
          V = W.contentView.subviews.firstObject;
          draw();
-         CHECK(sized(8.5) == lines[f_] + 16, "%s: %d second lines, with AMP's, FILT's, DTIM's, SPD's and TRK LV's", fx[f_], sized(8.5));
+         CHECK(sized(8.5) == lines[f_] + 24, "%s: %d second lines, with AMP's, FILT's, EFX's, SPD's, DPTH's and TRK LV's", fx[f_], sized(8.5));
          snprintf(name, sizeof name, "29_units_%s", fx[f_]);
          shot(dir, name);
          for (int k = 0; k < 8; ++k) {
@@ -2043,7 +2045,7 @@ int main(int argc, char **argv) {
                const size_t n = [NSString stringWithUTF8String:t].length;
                if (n > most) { most = n; at_[3] = v; strcpy(longest, t); }
             }
-            for (int j = 0; j < 4 && strchr(longest, '('); ++j) {
+            for (int j = 0; j < 4 && strchr(longest, '(') && !(f_ == ENS && k < 3); ++j) {   /* PCH2-4's ratios are the unit's, and larger */
                setp(P_SYN + k, at_[j]);
                draw();
                char both[CLAP_NAME_SIZE];
@@ -2124,14 +2126,14 @@ int main(int argc, char **argv) {
       setp(2, 64);
       flush();
 
-      /* AMP and FILT: every knob's line is the plug-in's, and fits; the longest at 90 BPM in 1/8 */
+      /* AMP, FILT and EFX: every knob's line is the plug-in's, and fits; the longest at 90 BPM in 1/8 */
       {
          const char *(^top)(int, int) = ^const char *(int s, int k) { const Text *t = under(kx(s, k), ky(k) + 37, 10); return t ? t->t : "(none)"; };
          const char *(^low)(int, int) = ^const char *(int s, int k) { const Text *t = under(kx(s, k), ky(k) + 49, 8.5); return t ? t->t : "(none)"; };
          for (int pass = 0; pass < 2; ++pass) {
             atomic_store(&ui->bpm, pass ? 90 : 120);
             atomic_store(&ui->bar, pass ? 0.125f : 1);
-            for (int k = 0; k < 16; ++k) {
+            for (int k = 0; k < 24; ++k) {
                char t[CLAP_NAME_SIZE], both[CLAP_NAME_SIZE];
                int at_[4] = {0, 127, 64, 0};
                size_t most = 0;
@@ -2161,27 +2163,27 @@ int main(int argc, char **argv) {
          enum { BASE = P_FILT, WDTH };
          setp(WDTH, 32);
          draw();
-         CHECK(!strcmp(low(2, 1), "×4.00") && !strcmp(low(2, 0), "×0.25"), "with the tracking: %s, %s", low(2, 0), low(2, 1));
+         CHECK(!strcmp(low(2, 1), "+2.00 oct") && !strcmp(low(2, 0), "−2.00 oct"), "with the tracking: %s, %s", low(2, 0), low(2, 1));
          ndirty = 0;
          setp(BASE, 16);
          pump();
          CHECK(redrawn(kx(2, 1), ky(1) + 49), "BASE leaves WDTH's old line drawn");
          draw();
-         CHECK(!strcmp(low(2, 1), "×16.0"), "BASE 16: %s", low(2, 1));
+         CHECK(!strcmp(low(2, 1), "+4.00 oct"), "BASE 16: %s", low(2, 1));
          atomic_store(&ui->active[BASE], 24);
          draw();
-         CHECK(!strcmp(low(2, 1), "×32.0"), "BASE's lock sounding: %s", low(2, 1));
+         CHECK(!strcmp(low(2, 1), "+5.00 oct"), "BASE's lock sounding: %s", low(2, 1));
          atomic_store(&ui->active[BASE], -1);
          atomic_store(&ui->mod[BASE], -8);
          draw();
-         CHECK(!strcmp(low(2, 1), "×8.00"), "BASE modulated: %s", low(2, 1));
+         CHECK(!strcmp(low(2, 1), "+3.00 oct"), "BASE modulated: %s", low(2, 1));
          atomic_store(&ui->mod[BASE], 0);
          right(padx(2), PADY);
          drag(kx(2, 0), ky(0), -20);
          const int base2 = lockv(2, BASE);
          draw();
          char want_[32];
-         snprintf(want_, sizeof want_, "×%.1f", exp2((base2 + 32) / 8.0 - 2));
+         snprintf(want_, sizeof want_, (base2 + 32) / 8.0 - 2 < 9.995 ? "+%.2f oct" : "+%.1f oct", (base2 + 32) / 8.0 - 2);
          CHECK(base2 > 16 && !strcmp(low(2, 1), want_), "BASE locked at %d: WDTH %s, not %s", base2, low(2, 1), want_);
          dbl(kx(2, 1), ky(1) + 49);   /* and typed there it counts from that lock */
          NSTextView *ed = (NSTextView *)field().currentEditor;
@@ -2199,11 +2201,127 @@ int main(int argc, char **argv) {
          pump();
          CHECK(redrawn(kx(2, 1), ky(1) + 49) && !redrawn(kx(2, 0), ky(0) + 49), "LPF leaves WDTH's old line drawn, or redraws BASE");
          draw();
-         CHECK(!strcmp(low(2, 1), "117 Hz") && !strcmp(low(2, 0), "×1.00"), "LPF off: %s, BASE %s", low(2, 1), low(2, 0));
+         CHECK(!strcmp(low(2, 1), "117 Hz") && !strcmp(low(2, 0), "0 oct"), "LPF off: %s, BASE %s", low(2, 1), low(2, 0));
          setp(P_HPKEY, 0);
          draw();
          CHECK(!strcmp(low(2, 0), "7.28 Hz"), "HPF off: %s", low(2, 0));
          setp(P_LPKEY, 1); setp(P_HPKEY, 1); setp(BASE, 0); setp(WDTH, 127);
+         /* DWID's is from DBAS likewise; a level typed for DSND stays on the side it is on */
+         enum { DSND = P_EFX + 4, DBAS = P_EFX + 6, DWID };
+         setp(DWID, 32);
+         draw();
+         CHECK(!strcmp(low(3, 7), "104 Hz") && !strcmp(low(3, 6), "15.5 Hz"), "DBAS 0: %s, %s", low(3, 6), low(3, 7));
+         ndirty = 0;
+         setp(DBAS, 32);
+         pump();
+         CHECK(redrawn(kx(3, 7), ky(7) + 49), "DBAS leaves DWID's old line drawn");
+         draw();
+         CHECK(!strcmp(low(3, 7), "695 Hz"), "DBAS 32: %s", low(3, 7));
+         atomic_store(&ui->active[DBAS], 0);
+         draw();
+         CHECK(!strcmp(low(3, 7), "104 Hz"), "DBAS's lock sounding: %s", low(3, 7));
+         atomic_store(&ui->active[DBAS], -1);
+         atomic_store(&ui->mod[DBAS], 32);
+         draw();
+         CHECK(!strcmp(low(3, 7), "4.70 kHz"), "DBAS modulated: %s", low(3, 7));
+         atomic_store(&ui->mod[DBAS], 0);
+         setp(DBAS, 0); setp(DWID, 127); setp(DSND, 80);
+         void (^into)(int, int, const char *) = ^(int sec, int k, const char *text_) {
+            dbl(kx(sec, k), ky(k) + 37);
+            CHECK(field(), "no field for '%s'", text_);
+            NSTextView *e_ = (NSTextView *)field().currentEditor;
+            [e_ selectAll:nil];
+            [e_ insertText:[NSString stringWithUTF8String:text_] replacementRange:e_.selectedRange];
+            [e_ doCommandBySelector:enter];
+            pump();
+         };
+         into(3, 4, "-12 dB");
+         CHECK(val(DSND) == 96, "DSND typed on the ping-pong side: %g", val(DSND));
+         setp(DSND, 20);
+         right(padx(4), PADY);
+         into(3, 4, "-12 dB");
+         CHECK(lockv(4, DSND) == 32 && val(DSND) == 20, "DSND typed on a held step, on its other side: %d", lockv(4, DSND));
+         right(padx(4), PADY);
+         flush();
+         setp(DSND, 64);
+         /* DPTH: on PTCH by DEST as it is written, and by WAVE; no line on another page */
+         enum { PAGE = P_LFO, DEST, WAVE = P_LFO + 3, DPTH = P_LFO + 7 };
+         const double destWas = val(DEST);
+         setp(PAGE, 0); setp(DEST, 3); setp(DPTH, 127);
+         draw();
+         CHECK(!strcmp(top(4, 7), "127") && !strcmp(low(4, 7), "±3.07 st"), "DPTH: %s, %s", top(4, 7), low(4, 7));
+         ndirty = 0;
+         setp(DEST, 0);
+         pump();
+         CHECK(redrawn(kx(4, 7), ky(7) + 49), "DEST leaves DPTH's old line drawn");
+         draw();
+         CHECK(!strcmp(low(4, 7), "±26 ct"), "on 1/12: %s", low(4, 7));
+         setp(WAVE, 7);
+         draw();
+         CHECK(!strcmp(low(4, 7), "−26 ct"), "IEXP: %s", low(4, 7));
+         setp(WAVE, 0);
+         atomic_store(&ui->active[DEST], 7);
+         draw();
+         CHECK(!strcmp(low(4, 7), "±49.1 st"), "DEST's lock sounding: %s", low(4, 7));
+         atomic_store(&ui->active[DEST], -1);
+         ndirty = 0;
+         setp(PAGE, 2);
+         pump();
+         CHECK(redrawn(kx(4, 7), ky(7) + 49), "PAGE leaves DPTH's old line drawn");
+         draw();
+         CHECK(!strcmp(top(4, 7), "127") && !strcmp(low(4, 7), "(none)"), "on AMP: %s, %s", top(4, 7), low(4, 7));
+         setp(PAGE, 0); setp(DEST, 3);
+         into(4, 7, "1 st");
+         CHECK(val(DPTH) == 41, "DPTH typed 1 st: %g", val(DPTH));
+         setp(DEST, destWas); setp(DPTH, 0);
+         /* ADD, in the SETUP windows: both rows' lines are inside, and inside what a redraw of the knob covers */
+         const Text *(^above)(CGFloat, CGFloat, CGFloat) = ^const Text *(CGFloat x, CGFloat y, CGFloat size) {   /* in the window: drawn after its title */
+            const Text *found = NULL;
+            BOOL in = NO;
+            for (int i = 0; i < texts; ++i) {
+               in |= strstr(text[i].t, " SETUP") != NULL;
+               if (in && text[i].size == size && NSPointInRect(NSMakePoint(x, y), text[i].r)) found = &text[i];
+            }
+            return found;
+         };
+         for (int win = 0; win < 2; ++win) {
+            const NSRect frame = NSMakeRect(1214 - (win ? 254 : 178), 12, win ? 254 : 178, 254);
+            click(1224 + 64, 12 + 53 * (win + 1) + 29);
+            for (int row = 0; row < 2; ++row) {
+               const int id = P_ASSIGN + 6 * win + 3 * row;
+               const double page0 = val(id), dest0 = val(id + 1), add0 = val(id + 2);
+               const CGFloat ax = frame.origin.x + 8 + 54 * 2 + 27, ay = frame.origin.y + 42 + 104 * row + 50;
+               char t[CLAP_NAME_SIZE];
+               setp(id, 0); setp(id + 1, 4); setp(id + 2, 0);
+               draw();
+               const Text *n = above(ax, ay + 37, 10), *u = above(ax, ay + 49, 8.5);
+               CHECK(n && u && PA->value_to_text(P, (clap_id)(id + 2), 0, t, sizeof t), "ADD's texts");
+               char both[CLAP_NAME_SIZE];
+               snprintf(both, sizeof both, "%s (%s)", n->t, u->t);
+               CHECK(!strcmp(both, t) && !strcmp(u->t, "−24.6 st") && u->w <= u->r.size.width && NSContainsRect(frame, u->r)
+                     && NSContainsRect(NSInsetRect(NSMakeRect(ax - 27, ay - 50, 54, 104), -3, -3), u->r), "ADD %d: '%s', not '%s'; %g wide, to %g", id, both, t, u->w, NSMaxY(u->r));
+               ndirty = 0;
+               setp(id + 1, 0);
+               pump();
+               CHECK(redrawn(ax, ay + 49), "DEST leaves ADD's old line drawn");
+               setp(id, 2);
+               draw();
+               CHECK(above(ax, ay + 37, 10) && !above(ax, ay + 49, 8.5), "ADD on AMP has a line");
+               setp(id, page0); setp(id + 1, dest0); setp(id + 2, add0);
+               flush();
+            }
+            click(frame.origin.x + 4, NSMaxY(frame) - 3);   /* inside: it stays */
+            draw();
+            CHECK(above(frame.origin.x + 60, frame.origin.y + 15, 11), "the window ends before its knobs");
+            char shotName[32];
+            snprintf(shotName, sizeof shotName, "32_add_%s", win ? "key" : "vel");
+            setp(P_ASSIGN + 6 * win + 3, 0); setp(P_ASSIGN + 6 * win + 5, 100);
+            pump();
+            shot(dir, shotName);
+            setp(P_ASSIGN + 6 * win + 5, 64);
+            click(1224 + 64, 12 + 53 * (win + 1) + 29);
+         }
+         flush();
          /* TRK LV: the dB between its name and its number */
          const Text *(^dB)(void) = ^const Text *{ for (int i = 0; i < texts; ++i) if (text[i].size == 8.5 && text[i].r.origin.x > 1216 && text[i].r.origin.y < 40) return &text[i]; return NULL; };
          for (int v = 0; v <= 127; ++v) {
@@ -2259,7 +2377,7 @@ int main(int argc, char **argv) {
       click(200, 7);
       CHECK(menu.numberOfItems == 9 && menu.itemArray[7].isSeparatorItem && !strcmp(menu.itemArray[8].title.UTF8String, "Hide Precise Values") && menu.itemArray[8].enabled && !menu.itemArray[8].state, "the line: %s", menu.itemArray.lastObject.title.UTF8String);
       draw();
-      CHECK(sized(8.5) == 23 && sized(7.5) == 3, "before: %d second lines, %d cycles", sized(8.5), sized(7.5));
+      CHECK(sized(8.5) == 31 && sized(7.5) == 3, "before: %d second lines, %d cycles", sized(8.5), sized(7.5));
       const uint64_t shownHash = viewHash();
       CGFloat (^name)(void) = ^CGFloat { for (int i = 0; i < texts; ++i) if (!strcmp(text[i].t, "LFO1") && text[i].size == 12) return text[i].r.origin.y; return -1; };
       CHECK(name() == 18, "LFO1 over its cycle: %g", name());
@@ -2303,7 +2421,7 @@ int main(int argc, char **argv) {
       textRescans = 0;
       toggle();
       draw();
-      CHECK(sized(8.5) == 23 && sized(7.5) == 3 && textRescans == 2 && viewHash() == shownHash, "shown again: %d, %d, %d rescans", sized(8.5), sized(7.5), textRescans);
+      CHECK(sized(8.5) == 31 && sized(7.5) == 3 && textRescans == 2 && viewHash() == shownHash, "shown again: %d, %d, %d rescans", sized(8.5), sized(7.5), textRescans);
       CHECK(!strcmp(read(), "editor_width 1710\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 0\n"), "the file: %s", file);
       /* another process changes the file: the open editor sees it within a moment, and the hosts hear */
       textRescans = 0;
@@ -2316,13 +2434,13 @@ int main(int argc, char **argv) {
       unlink(settings);
       wait();
       draw();
-      CHECK(sized(8.5) == 23 && textRescans == 4, "the file gone: %d second lines, %d rescans", sized(8.5), textRescans);
+      CHECK(sized(8.5) == 31 && textRescans == 4, "the file gone: %d second lines, %d rescans", sized(8.5), textRescans);
       static const char *const no[] = {"", "hide_precise", "hide_precise 0", "hide_precise x\n", "hide_precisely 1\n", "  hide_precise 1\n", "#hide_precise 1\n", "hide_precise -1\n"};
       for (int i = 0; i < 8; ++i) {
          write_(no[i]);
          wait();
          draw();
-         CHECK(sized(8.5) == 23, "'%s' hides", no[i]);
+         CHECK(sized(8.5) == 31, "'%s' hides", no[i]);
       }
       /* it cannot be saved: a line in the log, and nothing changes */
       write_("editor_width 1400\n");
@@ -2330,7 +2448,7 @@ int main(int argc, char **argv) {
       chmod(settings, 0444);
       toggle();
       draw();
-      CHECK(sized(8.5) == 23 && !strcmp(read(), "editor_width 1400\n"), "an unwritable file: %d second lines, %s", sized(8.5), file);
+      CHECK(sized(8.5) == 31 && !strcmp(read(), "editor_width 1400\n"), "an unwritable file: %d second lines, %s", sized(8.5), file);
       chmod(settings, 0644);
       NSString *log = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s/Library/Logs/Mono Track.log", home] encoding:NSUTF8StringEncoding error:nil];
       CHECK([log containsString:@"could not save the settings"], "the log says nothing");
@@ -5197,7 +5315,7 @@ int main(int argc, char **argv) {
       /* a value being typed first, even over a setup window */
       click(1288, 12 + 53 + 29);
       const double add = val(P_ASSIGN + 2);
-      dbl(1214 - 178 + 8 + 54 * 2 + 27, 34 + 30 + 87);
+      dbl(1214 - 178 + 8 + 54 * 2 + 27, 12 + 42 + 87);
       CHECK(V.subviews.count == 1, "a field");
       [((NSTextField *)V.subviews.firstObject).currentEditor insertText:@"20"];
       esc();
