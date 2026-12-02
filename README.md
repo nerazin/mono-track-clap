@@ -188,7 +188,7 @@ filter envelope and the LFOs, and ends locks.
 | Press and hold it | See its locks without changing it |
 | Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release, or press Esc to release all of them. Closing the window releases them too. |
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
-| Click a knob while holding | Lock it at its value, or remove its lock |
+| Click a knob while holding | Lock it at its value, or remove its lock. A click on its value does so a moment later, after the time a double-click may take, since a double-click there types the lock instead and leaves the lock as it was. |
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS**, or the `D` key | Remove all locks from the held steps |
 | **REC**, or the `A` key | Live recording: see below. A press turns it on or off. Held down for longer than 0.25 s, it is on only until it is let go. |

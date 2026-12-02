@@ -1466,9 +1466,91 @@ int main(int argc, char **argv) {
       click(kx(1, 6), ky(6));   /* the unit's unlock */
       right(padx(3), PADY);
       CHECK(lockv(3, pan) == -1, "unlocked");
+      /* a double-click on a held step's value types it, and its first click toggles nothing: Esc leaves the lock as it was (until 0.17.1 it unlocked) */
+      const double gap = NSEvent.doubleClickInterval + 0.01;
+      right(padx(3), PADY);
+      dbl(kx(1, 6), vy(6));
+      type("+10", enter);
+      int steps0 = undoSteps;
+      dbl(kx(1, 6), vy(6));
+      CHECK(field() && !strcmp(field().stringValue.UTF8String, "+10.0"), "a lock's field holds '%s'", field() ? field().stringValue.UTF8String : "(none)");
+      type("+20", esc);
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == 74 && undoSteps == steps0, "Esc on a lock's field: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
+      click(kx(1, 6), ky(6));   /* on the knob a click unlocks at once */
+      CHECK(lockv(3, pan) == -1, "the knob's click did not unlock: %d", lockv(3, pan));
+      steps0 = undoSteps;
+      dbl(kx(1, 6), vy(6));
+      type("+20", esc);
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == -1 && undoSteps == steps0, "Esc on an unlocked value's field: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
+      /* a click on the value still locks and unlocks, once no double-click can come: one undo step each */
+      click(kx(1, 6), vy(6));
+      CHECK(lockv(3, pan) == -1, "locked before a double-click could come");
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == 64 && undoSteps == steps0 + 1 && !strcmp(undoName, "Lock AMP PAN") && !undoOpen, "a click on the value: lock %d, %d undo steps, %s", lockv(3, pan), undoSteps - steps0, undoName);
+      click(kx(1, 6), vy(6));
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == -1 && undoSteps == steps0 + 2 && !strcmp(undoName, "Unlock AMP PAN"), "a second click on the value: lock %d, %s", lockv(3, pan), undoName);
+      /* anything else comes after it: a scroll on that knob, a click elsewhere; a load drops it; closing does it at once */
+      click(kx(1, 6), vy(6));
+      scroll(kx(1, 6), ky(6), 20, 0, 0, NO);
+      pump();
+      const int scrolled = lockv(3, pan);
+      later(gap);
+      pump();
+      CHECK(scrolled > 64 && lockv(3, pan) == scrolled, "a scroll after a click on the value: %d, then %d", scrolled, lockv(3, pan));
+      click(kx(1, 6), ky(6));
+      CHECK(lockv(3, pan) == -1, "unlocked");
+      steps0 = undoSteps;
+      click(kx(1, 6), vy(6));
+      click(kx(1, 5), ky(5));   /* VOL's knob */
+      CHECK(lockv(3, pan) == 64 && lockv(3, P_AMP + 5) >= 0 && undoSteps == steps0 + 2 && !strcmp(undoName, "Lock AMP VOL"), "a click elsewhere came first: PAN %d, VOL %d, %s", lockv(3, pan), lockv(3, P_AMP + 5), undoName);
+      click(kx(1, 5), ky(5));
+      click(kx(1, 6), vy(6));   /* a second click that is another value's: PAN unlocks first */
+      mouse(NSEventTypeLeftMouseDown, kx(1, 5), vy(5), 0, 2);
+      mouse(NSEventTypeLeftMouseUp, kx(1, 5), vy(5), 0, 2);
+      pump();
+      CHECK(field() && lockv(3, pan) == -1, "a double-click on VOL's value: PAN %d", lockv(3, pan));
+      type("", esc);
+      click(kx(1, 6), vy(6));
+      later(gap);
+      pump();
+      click(kx(1, 6), vy(6));
+      {
+         Buf b = save();
+         clap_istream_t is = {&b, r};
+         CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is), "load");
+      }
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == 64, "a load kept the click's unlock: %d", lockv(3, pan));
+      click(kx(1, 6), vy(6));
+      CHECK(gui->hide(P) && lockv(3, pan) == -1, "closed before it came: %d", lockv(3, pan));
+      CHECK(gui->show(P), "show");
       /* with KEYBOARD CAPTURE on, the keys go to the field and come back after */
       click(1288, 12 + 53 * 6 + 29);
       CHECK(W.firstResponder == V, "capture on");
+      /* the steps are those held at the click: let go before it locks, it locks them anyway, and the key was no tap; D after it clears that lock too */
+      const uint64_t trigs0 = trigs();
+      key(NSEventTypeKeyDown, 22);   /* pad 6 */
+      click(kx(1, 6), vy(6));
+      key(NSEventTypeKeyUp, 22);
+      later(gap);
+      pump();
+      CHECK(lockv(5, pan) == 64 && trigs() == trigs0, "let go before it locked: lock %d, trigs %llx", lockv(5, pan), (unsigned long long)trigs());
+      key(NSEventTypeKeyDown, 22);
+      click(kx(1, 6), ky(6));   /* unlocks at once */
+      click(kx(1, 6), vy(6));   /* its lock waits */
+      tap(2);   /* D */
+      key(NSEventTypeKeyUp, 22);
+      later(gap);
+      pump();
+      CHECK(lockv(5, pan) == -1 && trigs() == trigs0, "D after a click on the value: lock %d", lockv(5, pan));
       dbl(kx(1, 6), vy(6));
       CHECK(W.firstResponder == field().currentEditor, "the field has the keys under capture");
       type("1", enter);   /* the key that is pad 1 */
