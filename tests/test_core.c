@@ -865,6 +865,120 @@ static void efx_syn(void) {
       }
 }
 
+/* ---- 2.7: MIX, RINGMOD's MIX, NOIS's ST, SAW's UNIX, ENS's CHRL, the LFOs' INTL, PHASER's DEP ------------- */
+
+static uint32_t noise_seed;
+static double noise(void) { noise_seed = noise_seed * 1664525u + 1013904223u; return ((int32_t)noise_seed >> 8) / 8388608.0 * 0.4; }
+static void more_values(void) {
+   enum { N = 4096 };
+   static double y[5][N];
+   static const int at[5] = {0, 32, 64, 96, 127};
+   /* MIX: (1 - MIX) x dry + MIX x wet, so the output moves along a line with MIX, the dry alone at 0; where the wet comes later than the
+      first sample (REVERB, CHORUS), an impulse's first sample is the dry's share, 1 - MIX. RINGMOD: the input at 127/128 - MIX, the ring at MIX */
+   static const int mixed[6] = {MT_REVERB, MT_CHORUS, MT_DYNAMIX, MT_PHASER, MT_FLANGER, MT_RINGMOD};
+   for (int i = 0; i < 6; ++i)
+      for (int imp = 0; imp < 2; ++imp) {
+         const int m = mixed[i];
+         if (imp && m != MT_REVERB && m != MT_CHORUS) continue;
+         for (int k = 0; k < 5; ++k) {
+            fx_knobs(64, 64, 64, at[k], 64, m == MT_DYNAMIX ? 0 : 64, 64, 64);   /* DYNAMIX's GAIN 64 would clip */
+            fx_start(m);
+            noise_seed = 7;
+            for (int b = 0; b < N / MT_FRAMES; ++b) {
+               double x[MT_FRAMES], o[2][MT_FRAMES];
+               for (int j = 0; j < MT_FRAMES; ++j) x[j] = imp ? (b || j ? 0 : 0.5) : noise();
+               fx_block(x, o);
+               memcpy(y[k] + b * MT_FRAMES, o[0], sizeof o[0]);
+            }
+         }
+         const MuKind kind = mu_kind(m, 3);
+         if (imp) {
+            for (int k = 1; k < 5; ++k) near_to("MIX's dry", 1000 * m + at[k], y[k][0] / y[0][0], 1 - mu_value(kind, at[k] << 16, 0) / 100, 2e-6);
+            continue;
+         }
+         double worst = 0;
+         for (int k = 1; k < 4; ++k) {
+            const double t = mu_value(kind, at[k] << 16, 0) / 100;
+            for (int n = 0; n < N; ++n) {
+               const double want = m == MT_RINGMOD ? (1 - t) * y[0][n] + t * y[4][n] : y[0][n] + 2 * t * (y[2][n] - y[0][n]);
+               worst = fmax(worst, fabs(y[k][n] - want));
+            }
+         }
+         near_to(m == MT_RINGMOD ? "RINGMOD's MIX" : "MIX", m, worst * 8388608, 0, m == MT_RINGMOD ? 8 : 4);   /* LSBs */
+      }
+   /* NOIS's ST: the left minus the right is ST times the two noises' difference, none at 0; STON 64 */
+   {
+      double diff[5];
+      for (int k = 0; k < 5; ++k) {
+         static MonoGnd g;
+         int32_t syn[8] = {at[k] << 16, 64 << 16, 64 << 16}, out[2][MG_FRAMES];
+         mg_init(&g, 1);
+         double e = 0;
+         for (int b = 0; b < 2000; ++b) {
+            mg_block(&g, syn, 0, out);
+            for (int j = 0; j < MG_FRAMES; ++j) e += pow((out[0][j] - out[1][j]) / 8388608.0, 2);
+         }
+         diff[k] = sqrt(e);
+      }
+      for (int k = 0; k < 5; ++k)
+         near_to("ST", at[k], diff[k] / diff[4], mu_value(MU_WIDE, at[k] << 16, 0) / mu_value(MU_WIDE, 127 << 16, 0), 2e-4);
+   }
+   /* SAW's UNIX: the inner pair, detuned half as far, against the outer pair at UNIL */
+   {
+      static double x[1 << 16];
+      const int32_t pitch = 0x4000;
+      const double hz = ms_freq(pitch) / 16777216.0 / 8388608.0 * 0x17c6f9 * 44100 / 8192;
+      for (int k = 32; k < 128; k += 32 - (k == 96)) {
+         const int32_t syn[8] = {127 << 16, 100 << 16, k << 16};
+         machine_run(MT_SAW, syn, pitch, x, 1 << 16);
+         const double up = mu_value(MU_UNIW, syn[1], 0), main5 = strongest(x, 1 << 16, strongest(x, 1 << 16, 5 * hz, 0.5), 0.1);
+         const double outer = line(x, 1 << 16, strongest(x, 1 << 16, main5 * exp2(up / 1200), 0.1), 44100);
+         const double inner = line(x, 1 << 16, strongest(x, 1 << 16, main5 * exp2(up / 2400), 0.1), 44100);
+         near_to("UNIX", k, 20 * log10(inner / outer), mu_value(mu_kind(MT_SAW, 2), syn[2], 0), 0.15);
+      }
+   }
+   /* ENS's CHRL: the chorus at CHRL and the dry at 1 - CHRL, once its smoothing has settled */
+   for (int k = 0; k < 5; ++k) {
+      static MonoTrack t;
+      int32_t w[MT_WORDS], out[2][MT_FRAMES];
+      track_words(w);
+      w[W_ROUTE] = 1;
+      w[W_SYN + 5] = at[k] << 16;
+      mt_reset(&t, MT_ENS, w[W_PITCH]);
+      for (int b = 0; b < 400; ++b) mt_block(&t, w, out);
+      near_to("CHRL", at[k], 100 * t.sw.level / 8388608.0, mu_value(mu_kind(MT_ENS, 5), w[W_SYN + 5], 0), 0.02);
+   }
+   /* INTL: the LFO's gate goes on and off, a cycle of both in the whole notes its text says, at any tempo */
+   for (int k = 1; k < 128; k += 9 - (k == 118)) {
+      static MtHost h;
+      memset(&h, 0, sizeof h);
+      h.raw[0][L_INTL] = k;
+      mt_host_reset(&h);
+      const int bpm = 60 + k % 5 * 50;
+      h.word[W_TICK] = 24 * bpm;
+      int flips = 0, first = -1, last = -1, was = h.lfo[0].gate;
+      for (int f = 0; f < 200000; ++f) {
+         mt_host_frame(&h, NULL);
+         if (h.lfo[0].gate != was) { was = h.lfo[0].gate; last = f; if (first < 0) first = f; else ++flips; }
+      }
+      const double whole = 2.0 * (last - first) / flips * 48 / 44100 * bpm / 240;
+      near_to("INTL", k, whole / mu_value(MU_INTL, k << 16, 24 * bpm), 1, 0.002);
+   }
+   near_to("INTL 0", 0, mu_value(MU_INTL, 0, 2880), 0, 0);
+   /* PHASER's DEP: the middle notch at the sweep's two ends, from the coefficient the phaser settles to */
+   for (int c = 8; c < 128; c += 24)
+      for (int d = 0; d < 128; d += 21) {
+         fx_knobs(c, d, 0, 64, 64, 0, 0, 64);
+         fx_start(MT_PHASER);
+         const double zero[MT_FRAMES] = {0};
+         double o[2][MT_FRAMES];
+         for (int b = 0; b < 2000; ++b) fx_block(zero, o);
+         const double g = (fx.phaser.center / 16777216.0 / 8388608.0 - 0.5) * 2, span = fx.phaser.span / 8388608.0;
+         const double got = span > 0 ? log2(mu_notch(g + span) / mu_notch(g - span)) : 0;
+         near_to("DEP", 1000 * c + d, got, mu_value(MU_DEP_PH, d << 16, c << 16), 2e-3);
+      }
+}
+
 int main(void) {
    mt_tables();
    int bad = 0;
@@ -953,6 +1067,7 @@ int main(void) {
    bad |= units();
    amp_filt();
    efx_syn();
+   more_values();
    bad |= units_bad;
    puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the knobs do what their texts say");
    return bad;

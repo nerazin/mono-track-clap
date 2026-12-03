@@ -88,7 +88,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.17.8", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.17.9", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -879,6 +879,8 @@ static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    for (int l = 0; l < 3; ++l) {
       const double whole = lfo_cycle((int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
       changed |= cycle_hz(whole, bpm) >= LFO_HZ || cycle_hz(whole, bpm_was) >= LFO_HZ;
+      if (bpm != bpm_was && knob_word(value(s, P_LFO + 8 * l + L_INTL)) >> 6)   /* INTL's note value moves a little with the tempo */
+         atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
    }
    for (int k = 0; k < 2; ++k) {
       const double whole = mu_value(k ? MU_PORT : MU_HOLD, knob_word(value(s, k ? P_AMP + W_PORT : P_AMP + W_HOLD)), 0);
@@ -1182,11 +1184,12 @@ static void real_text(const Plugin *s, MuKind kind, double x, char *out, uint32_
 static void unit_text(const Plugin *s, int id, double v, double by, char *out, uint32_t cap) {
    const MuKind kind = kind_of(s, id);
    double x = stepped(id) ? lrint(clamp(v, 0, 127)) : lrint(clamp(v, 0, 127) * 10) / 10.0;
-   const int step = mu_step(kind, knob_word(v), knob_word(by)), reads = mu_step(kind, knob_word(x), knob_word(by));
+   const int32_t side = kind == MU_INTL ? tick_of(atomic_load_explicit(&s->ui.bpm, memory_order_relaxed)) : knob_word(by);   /* INTL's is the tempo */
+   const int step = mu_step(kind, knob_word(v), side), reads = mu_step(kind, knob_word(x), side);
    x += step < reads ? -0.1 : step > reads ? 0.1 : 0;   /* 63.96 plays as 63 and reads 63.9 */
    char n[32], t[32];
    number_text(s->machine, id, x, n, sizeof n);
-   real_text(s, kind, mu_value(kind, knob_word(x), knob_word(by)), t, sizeof t);
+   real_text(s, kind, mu_value(kind, knob_word(x), side), t, sizeof t);
    snprintf(out, cap, "%s (%s)", n, t);
 }
 /* by: the value of the parameter beside() names. */
@@ -1261,7 +1264,7 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
       const MuKind kind = kind_of(s, id);
       if (kind && mu_unit(kind) == MU_NOTE) {
          if (!strcasecmp(text, kind == MU_HOLD ? "none" : "off")) { *v = 0; return true; }
-         if (cycle_typed(s, text, &whole)) return mu_find(kind, whole, 0, v);
+         if (cycle_typed(s, text, &whole)) return mu_find(kind, whole, kind == MU_INTL ? tick_of(atomic_load_explicit(&s->ui.bpm, memory_order_relaxed)) : 0, v);
       } else if (kind) {
          if (mu_typed(kind, text, knob_word(by), v)) return true;
       } else if ((spd || id == P_DTIM) && cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */

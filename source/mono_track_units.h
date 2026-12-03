@@ -17,13 +17,14 @@ typedef enum {
    MU_DEL_CH, MU_DEL_FL, MU_DEP_CH, MU_DEP_FL, MU_CNTR, MU_FB_CH, MU_FB_PH, MU_FB_FL, MU_WID, MU_WID_CH,
    MU_ATK, MU_HOLD, MU_ADEC, MU_DIST, MU_VOL, MU_PORT, MU_BASE, MU_BASE_KEY, MU_WDTH, MU_WDTH_KEY, MU_FDEC, MU_OFS,
    MU_EQF, MU_EQG, MU_SRR, MU_DSND, MU_DFB, MU_DWID, MU_DPTH, MU_DPTH_UP, MU_DPTH_DOWN, MU_DPTH_RND, MU_ADD,
-   MU_TUNE, MU_LIN, MU_UNIW, MU_UNIW_PULS, MU_PW, MU_PWAD, MU_FINE, MU_OPER, MU_ENV, MU_TONE
+   MU_TUNE, MU_LIN, MU_UNIW, MU_UNIW_PULS, MU_PW, MU_PWAD, MU_FINE, MU_OPER, MU_ENV, MU_TONE,
+   MU_MIX, MU_RING, MU_WIDE, MU_INTL, MU_DEP_PH
 } MuKind;
 /* MU_NOTE: a length in whole notes. MU_TIMES: to 1FRQ's ratio. */
 typedef enum { MU_HZ, MU_MS, MU_DB, MU_PERCENT, MU_RATIO, MU_DEGREES, MU_NOTE, MU_TIMES, MU_OCT, MU_CENTS, MU_ST } MuUnit;
 
-/* Knobs not listed have no unit of their own: MIX, EXT, WAVE, DAMP (each delay line has its corner), PHASER's DEP, PAN, HPQ, LPQ, UNIX,
- * SUBX, CHRL, CHRW, NOIS's knobs, FM+'s feedbacks and DYN's 1FEN and 1VEN. BASE and WDTH are MU_BASE_KEY and MU_WDTH_KEY while the
+/* Knobs not listed have no unit of their own: RINGMOD's WAVE and EXT, DAMP (each delay line has its corner), PAN, HPQ, LPQ, SUBX, CHRW,
+ * ENS's WAVE, NOIS's RED, FM+'s feedbacks and DYN's 1FEN and 1VEN. BASE and WDTH are MU_BASE_KEY and MU_WDTH_KEY while the
  * filter's key tracking is on. DPTH and ADD have one only on PTCH, DPTH by its wave. Ids as the plug-in's parameters have them. */
 enum { MU_ID_BASE = 16, MU_ID_DSND = 28, MU_ID_DBAS = 30, MU_ID_LFO = 32, MU_ID_LEVEL = 56, MU_ID_ASSIGN = 66 };
 static MuKind mu_kind(int machine, int id) {
@@ -33,31 +34,31 @@ static MuKind mu_kind(int machine, int id) {
       {MU_EQF, MU_EQG, MU_SRR, 0, MU_DSND, MU_DFB, MU_HP, MU_DWID},                           /* EFX; DTIM's echo is the wrapper's */
    };
    if (id >= MU_ID_ASSIGN) return (id - MU_ID_ASSIGN) % 3 == 2 ? MU_ADD : MU_NONE;
-   if (id >= MU_ID_LFO) return id == MU_ID_LEVEL ? MU_VOL : id < MU_ID_LEVEL && id % 8 == 7 ? MU_DPTH : MU_NONE;
+   if (id >= MU_ID_LFO) return id == MU_ID_LEVEL ? MU_VOL : id > MU_ID_LEVEL ? MU_NONE : id % 8 == 7 ? MU_DPTH : id % 8 == 6 ? MU_INTL : MU_NONE;
    if (id >= 8) return (MuKind)page[id / 8 - 1][id % 8];
    static const uint8_t kind[MT_MACHINES][8] = {
       {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* SIN */
-      {0},                                                                                    /* NOIS: no pitch */
-      {MU_LIN, MU_UNIW, 0, 0, 0, MU_LIN, MU_LIN, MU_TUNE},                                    /* SAW */
-      {MU_LIN, MU_UNIW_PULS, MU_LIN, MU_LIN, MU_PW, MU_PWAD, 0, MU_TUNE},                     /* PULS */
-      {0, 0, 0, 0, MU_PW, 0, 0, MU_TUNE},                                                     /* ENS */
+      {MU_WIDE},                                                                              /* NOIS: no pitch; STON reads ON and OFF */
+      {MU_LIN, MU_UNIW, MU_LIN, 0, 0, MU_LIN, MU_LIN, MU_TUNE},                               /* SAW: UNIX against UNIL */
+      {MU_LIN, MU_UNIW_PULS, MU_LIN, MU_LIN, MU_PW, MU_PWAD, 0, MU_TUNE},                     /* PULS: PWRS reads ON and OFF */
+      {0, 0, 0, 0, MU_PW, MU_MIX, 0, MU_TUNE},                                                /* ENS: CHRL */
       {0, MU_FINE, MU_ENV, 0, 0, MU_OPER, MU_TONE, MU_TUNE},                                  /* STAT */
       {0, MU_ENV, 0, MU_ENV, 0, MU_ENV, MU_TONE, MU_TUNE},                                    /* PAR */
       {0, 0, MU_OPER, 0, 0, MU_ENV, 0, MU_TUNE},                                              /* DYN */
       {0, 0, 0, 0, 0, 0, 0, MU_INP},                                                          /* THRU */
-      {MU_DEC, 0, MU_GATE, 0, MU_HP, MU_LP, 0, MU_INP},                                       /* REVERB */
-      {MU_DEL_CH, MU_DEP_CH, MU_SPD16, 0, MU_FB_CH, MU_WID_CH, MU_LP_CH, MU_INP},             /* CHORUS */
-      {MU_FAST, MU_SLOW, MU_THRS, 0, MU_RAT, MU_GAIN, MU_FAST, MU_INP},                       /* DYNAMIX */
-      {0, 0, 0, 0, 0, 0, 0, MU_INP},                                                          /* RINGMOD */
-      {MU_CNTR, 0, MU_SPD, 0, MU_FB_PH, MU_WID, 0, MU_INP},                                   /* PHASER */
-      {MU_DEL_FL, MU_DEP_FL, MU_SPD, 0, MU_FB_FL, MU_WID, 0, MU_INP},                         /* FLANGER */
+      {MU_DEC, 0, MU_GATE, MU_MIX, MU_HP, MU_LP, 0, MU_INP},                                  /* REVERB */
+      {MU_DEL_CH, MU_DEP_CH, MU_SPD16, MU_MIX, MU_FB_CH, MU_WID_CH, MU_LP_CH, MU_INP},        /* CHORUS */
+      {MU_FAST, MU_SLOW, MU_THRS, MU_MIX, MU_RAT, MU_GAIN, MU_FAST, MU_INP},                  /* DYNAMIX */
+      {0, 0, 0, MU_RING, 0, 0, 0, MU_INP},                                                    /* RINGMOD */
+      {MU_CNTR, MU_DEP_PH, MU_SPD, MU_MIX, MU_FB_PH, MU_WID, 0, MU_INP},                      /* PHASER */
+      {MU_DEL_FL, MU_DEP_FL, MU_SPD, MU_MIX, MU_FB_FL, MU_WID, 0, MU_INP},                    /* FLANGER */
    };
    return (MuKind)kind[machine][id];
 }
 /* The knob a value also depends on: DEP sweeps by a part of DEL, WDTH counts from BASE, DWID from DBAS, and a level typed for DSND keeps
  * its side. -1: none. (DPTH and ADD depend on their own DEST, the range.) */
 static int mu_beside(MuKind kind) {
-   return kind == MU_DEP_CH || kind == MU_DEP_FL ? 0 : kind == MU_WDTH ? MU_ID_BASE : kind == MU_DWID ? MU_ID_DBAS : kind == MU_DSND ? MU_ID_DSND : -1;
+   return kind == MU_DEP_CH || kind == MU_DEP_FL || kind == MU_DEP_PH ? 0 : kind == MU_WDTH ? MU_ID_BASE : kind == MU_DWID ? MU_ID_DBAS : kind == MU_DSND ? MU_ID_DSND : -1;
 }
 /* The step the DEC and REL of both envelopes are read at: what is past a whole one is the next one's. */
 static int mu_step_up(int32_t w) { const int k = mf_hi(mf_rnd((mf_w(w) + mf_w(0x7fff)) >> 16)); return k < 0 ? 0 : k > 128 ? 128 : k; }
@@ -76,7 +77,9 @@ static MuUnit mu_unit(MuKind kind) {
    case MU_SPD: case MU_SPD16: case MU_HP: case MU_LP: case MU_LP_CH: case MU_CNTR: return MU_HZ;
    case MU_EQF: case MU_SRR: case MU_DWID: case MU_PWAD: case MU_TONE: return MU_HZ;
    case MU_EQG: case MU_DSND: case MU_LIN: case MU_OPER: case MU_ENV: return MU_DB;   /* ENV above its centre: a time */
-   case MU_DFB: case MU_PW: return MU_PERCENT;
+   case MU_DFB: case MU_PW: case MU_MIX: case MU_RING: case MU_WIDE: return MU_PERCENT;
+   case MU_INTL: return MU_NOTE;
+   case MU_DEP_PH: return MU_OCT;
    case MU_FINE: return MU_TIMES;
    case MU_TUNE: case MU_UNIW: case MU_UNIW_PULS: return MU_CENTS;
    case MU_DPTH: case MU_DPTH_UP: case MU_DPTH_DOWN: case MU_DPTH_RND: case MU_ADD: return MU_ST;
@@ -102,6 +105,8 @@ static double mu_lowpass_hz(int32_t coef, int poles, double rate) {
    const double c = coef / 8388608.0, a = 1 - c, x = (1 + a * a - c * c * exp2(1.0 / poles)) / (2 * a);
    return x < -1 ? INFINITY : acos(x) * rate / (2 * 3.14159265358979323846);
 }
+/* PHASER's middle notch for the six stages' coefficient g. */
+static double mu_notch(double g) { return acos(fmax(-1, fmin(1, -2 * g / (1 + g * g)))) * 22050 / 3.14159265358979323846; }
 /* Where the first-order high-pass with the pole 1 - c is 3 dB below its top. */
 static double mu_highpass_hz(int32_t coef) {
    const double a = 1 - coef / 8388608.0;
@@ -173,7 +178,15 @@ static double mu_value(MuKind kind, int32_t w, int32_t beside) {
    case MU_DEL_FL: return (-mfl_target(w) - 1) / 44.1;                                         /* in whole samples */
    case MU_DEP_CH: return t * 992 * (beside / 8388608.0) / 44.1;                               /* of DEL beyond its 16 samples */
    case MU_DEP_FL: return t * (-mfl_target(beside) - 2) / 44.1;
-   case MU_CNTR: { const double g = 2 * t - 1; return acos(fmax(-1, fmin(1, -2 * g / (1 + g * g)))) * 22050 / 3.14159265358979323846; }   /* the middle notch */
+   case MU_CNTR: return mu_notch(2 * t - 1);   /* the middle notch */
+   case MU_DEP_PH: {   /* how far the middle notch sweeps, CNTR' +- DEP x (1 - |CNTR'|) */
+      const double g = 2 * (beside / 8388608.0) - 1, span = t * (1 - fabs(g));
+      return log2(mu_notch(g + span) / mu_notch(g - span));
+   }
+   case MU_MIX: case MU_WIDE: return 100 * t;
+   case MU_RING: return w <= 0 ? 0 : 100 * fmin(1, w / (double)0x7f0000);   /* the carrier at MIX, the input itself at 127/128 - MIX */
+   case MU_INTL: return w >> 6 ? 2.0 * 96 * ((double)0x78f00000 / (w >> 6) + beside) / (44100.0 * 5760) : 0;   /* on and off once: the main OS's timer,
+      every other frame, takes a step more at each turn; beside: the tick, 24 x BPM */
    case MU_FB_CH: return -100 * (t + 0xfd71 / 8388608.0);
    case MU_FB_PH: return 100 * (2 * t - 1);
    case MU_FB_FL: return 99 * fmax(-1, fmin(1, (128 * t - 64) / 63));
@@ -262,7 +275,7 @@ static void mu_text(MuKind kind, double x, char *out, size_t cap) {
       else if (isinf(x)) snprintf(out, cap, kind == MU_DSND ? "off" : MU_MINUS "\xe2\x88\x9e dB");
       else snprintf(out, cap, "%s%.1f dB", fabs(x) < 0.05 ? "" : sign, fabs(x));
       break;
-   case MU_PERCENT: snprintf(out, cap, "%s%.*f%%", fabs(x) < 0.05 || kind == MU_DFB || kind == MU_PW ? "" : sign, fabs(x) < 99.95, fabs(x)); break;
+   case MU_PERCENT: snprintf(out, cap, "%s%.*f%%", fabs(x) >= 0.05 && (kind == MU_FB_CH || kind == MU_FB_PH || kind == MU_FB_FL) ? sign : "", fabs(x) < 99.95, fabs(x)); break;   /* a feedback has a sign */
    case MU_RATIO: mu_digits(x, ":1", out, cap); break;
    case MU_DEGREES: snprintf(out, cap, "%.0f" MU_DEGREE, x); break;
    case MU_TIMES: snprintf(out, cap, MU_CROSS "%.3f", x); break;
@@ -287,7 +300,7 @@ static void mu_text(MuKind kind, double x, char *out, size_t cap) {
    case MU_OCT:
       if (isinf(x)) { snprintf(out, cap, "open"); break; }
       mu_digits(fabs(x), " oct", t, sizeof t);
-      snprintf(out, cap, "%s%s", fabs(x) < 0.005 ? "" : sign, t);
+      snprintf(out, cap, "%s%s", fabs(x) < 0.005 || kind == MU_DEP_PH ? "" : sign, t);   /* DEP's is a span */
       break;
    case MU_NOTE: snprintf(out, cap, "%s", ""); break;   /* it takes the host's bar and tempo to say it */
    }

@@ -387,6 +387,9 @@ The LFO controls:
 - **DPTH on PTCH** has how far the LFO moves the pitch beside its number, by DEST's range, as `127 (±3.07 st)`; below a semitone in cents.
   127 is ±26 ct at 1/12, ±51 ct at 2/12, ±1.79 st at 7/12, ±3.07 st at 1OCT, and twice that for each range above, to ±49.1 st at 16OC.
   EXP and RMP only raise it (`+`), IEXP and IRMP only lower it (`−`), and RND goes half as far. It goes by DEST as it sounds, and by PAGE and WAVE as stored.
+- **INTL** (interlace) switches the LFO off and on in turn; its text has one cycle of both, as SPD's: `6 (≈1/4 +1%)`, `off` at 0, in ms under 30 ms.
+  A cycle is 2 × (2028994560 / (1024 × INTL) / tick + 1) steps of 96 samples, the tick being 24 × BPM: the main OS's timer, which takes a step more
+  at each turn. So it follows the tempo, but for that step. At 120 BPM: 1 is ≈1.5 bars, 6 ≈1/4, 32 ≈3/64, 64 ≈3/128, 127 27.9 ms. It is typed as SPD is.
 
 SPD's text has the LFO's cycle beside the number, in the host as `64 (2 bars)` and in the editor on a
 second line. One cycle lasts 512 / (SPD × MULT) beats:
@@ -451,6 +454,9 @@ The FX machines' knobs have what they do beside their number, in the host as `64
 | REVERB GATE | ms it holds after the last rise | 0 | 92.9 | 372 | 836 | off |
 | REVERB HP | Hz where it is 3 dB below its top | 15.5 | 104 | 693 | 4.25k | 9.76k |
 | REVERB LP, CHORUS LP | Hz where it is 3 dB down; `open` where that is nowhere | 15.5 | 104 | 695 | 4.70k | open |
+| MIX: REVERB, CHORUS, DYNAMIX, PHASER, FLANGER | % of the wet, (1 − MIX) × dry + MIX × wet | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
+| RINGMOD MIX | % of the sound ring-modulated: the input at 127/128 − MIX, the ring at MIX | 0.0 | 25.2 | 50.4 | 75.6 | 100 |
+| PHASER DEP | octaves the middle notch sweeps across, around CNTR: at CNTR 64 | 0 | 0.93 | 1.96 | 3.33 | 8.64 |
 
 - They come from the machines' own arithmetic, rounding included: DEC, HP, LP, and DYNAMIX's ATK, REL and RMS go in whole steps, cut off (63.9 is 63), DEC's in steps of two.
 - **REL has no one time.** The gain moves with ATK's time, except on samples where its target has just risen, and those take REL's. So REL is
@@ -460,7 +466,10 @@ The FX machines' knobs have what they do beside their number, in the host as `64
 - **The filters' 3 dB points are measured ones.** The machines' table is made for two poles in a row, and these filters have one, so they are 1.55 times higher than
   that table's frequencies. HP also lowers the whole reverb, by 0.4 dB at 64 and 15.6 dB at 127.
 - **A knob turned up** stops just short of its value, as on the unit, so where it goes in whole steps it plays one step lower than its text. Turned down, or loaded, it plays what it says.
-- **No value:** MIX, EXT and WAVE, REVERB's DAMP (each delay line has its own corner) and PHASER's DEP.
+- **MIX** is a straight crossfade, measured on each machine: the output moves along a line with it, and on REVERB and CHORUS, whose wet comes later, an impulse's
+  first sample is the dry's share. DYNAMIX's wet is the compressed sound, PHASER's and FLANGER's already have some of the dry in them.
+- **PHASER DEP** goes by CNTR, its locks and modulation too: the sweep is CNTR' ± DEP × (1 − |CNTR'|) in the stages' coefficient, so it narrows towards CNTR's ends.
+- **No value:** RINGMOD's EXT and WAVE, and REVERB's DAMP (each delay line has its own corner).
 - As SPD's and DTIM's, in the editor they are of what sounds: a held step's lock, a sounding lock and the host's modulation count (DEL's on DEP too), but not an LFO.
 
 AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and its number:
@@ -511,6 +520,9 @@ So has EFX on every machine (DTIM as above), and the synth machines' SYN:
 | FM+ STAT 2VOL, DYN 1VOL | dB against 64 | −∞ | −12.0 | 0.0 | +14.0 | +19.0 |
 | FM+ 1ENV, 2ENV, 3ENV | to 64 dB against its top; above, the time its envelope falls by 60 dB | −∞ | −12.0 dB | 0.0 dB | 639 ms | 41.4 ms |
 | FM+ STAT, PAR TONE | Hz where the modulators are 3 dB down | 20.0 | 134 | 894 | 5.98k | 37.7k |
+| SAW UNIX | dB of the inner pair against the outer | −∞ | −12.0 | −6.0 | −2.5 | −0.1 |
+| NOIS ST | % wide: each side (1 + ST) / 2 of its own noise and (1 − ST) / 2 of the other's | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
+| ENS CHRL | % of the chorus, the dry at the rest | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
 
 - **SRR** reads what it samples at, which its images show. A block's first sample comes early, since the phase it carries over loses half of its fraction, so that is
   0.1 to 2.5% more than 44.1 kHz / (1 + 0.1172 × SRR). Some neighbours have the same rate.
@@ -520,7 +532,8 @@ So has EFX on every machine (DTIM as above), and the synth machines' SYN:
   up to +19 dB at 127. Measured up to a 1.9 kHz operator it is within 0.02 dB, except at 127 on that one, which clips and comes 0.5 dB short. 1VOL's text leaves out 1VEN's envelope.
 - **The ENVs** have their top at 64. Above it PAR's grow louder as 2VOL does, which their time leaves out.
 - **PW** is without PWAD's sweep, UNIW's inner pair on SAW goes half as far, and EQG, DBAS, DWID and TONE go in whole steps, cut off. SRR and SAW's UNIW round.
-- **No value:** UNIX, SUBX, WAVE, CHRL, CHRW, NOIS's knobs, FM+'s feedbacks and DYN's 1FEN and 1VEN.
+- **ST** widens only with STON on, which reads `ON`; off, both sides have the left one's mix. STON and PULS's PWRS have the unit's own `ON` and `OFF`.
+- **No value:** SUBX, ENS's WAVE, CHRW, NOIS's RED, FM+'s feedbacks and DYN's 1FEN and 1VEN.
 
 Typed, in the editor or the host, a value with its unit picks the knob's nearest tenth, or a whole value that reads the same: `8 Hz`, `1.2k`, `250 ms`, `-20 dB`, `35%`,
 `2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`; on HOLD and PORT a length, as on DTIM (`1/8T`, `250 ms`); on BASE and WDTH from the note
@@ -719,7 +732,7 @@ MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; a
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. And it measures the FX machines' values on the machines: levels, LFO rates, echoes, sweeps, feedback,
 the threshold and ratio, ATK as heard, the gate's hold, the filters' −3 dB points and the notch, all from their sound or their LFOs; DYNAMIX's REL and REVERB's DEC from their coefficients. So it does AMP's and FILT's: the envelopes' times, HOLD and PORT block by block, VOL, LEVEL and
 DIST as levels, and the filters' places by their peaks, with the key tracking on several notes. And EFX's and the synth machines': the bell's peak and level, SRR's images, the echoes' levels, sides and filters, the detuned
-oscillators and the subs in the spectrum, the pulses' width, each machine's pitch, the FM operators' steps, levels and envelopes and TONE behind them, and how far an LFO of each wave, and ADD, moves the pitch. All three also pass
+oscillators and the subs in the spectrum, the pulses' width, each machine's pitch, the FM operators' steps, levels and envelopes and TONE behind them, how far an LFO of each wave, and ADD, moves the pitch, MIX as a crossfade on six machines, ST's width, UNIX's level, CHRL's chorus, INTL's cycle at five tempos, and the notch PHASER's DEP sweeps. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

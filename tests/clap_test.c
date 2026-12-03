@@ -472,10 +472,21 @@ int main(int argc, char **argv) {
          CHECK(pc->text_to_value(c, LFO + 5, "2 bars", &v) && v == 85, "2 bars of 3/4: %g", v);
          /* other parameters do not read notes as cycles */
          CHECK(pc->text_to_value(c, FILT + 2, "1/4", &v) && v == 0.25, "HPQ typed 1/4: %g", v);
-         CHECK(pc->text_to_value(c, LFO + 6, "1/4", &v) && v == 0.25, "INTL typed 1/4: %g", v);
+         CHECK(pc->text_to_value(c, LFO + 6, "1/4", &v) && v == 6, "INTL typed 1/4: %g", v);   /* INTL's cycle is a note value, 1.4976 / INTL whole notes */
          /* the host is told when the text changes by itself, and only then */
          CHECK(at_tempo(c, 120, 4, 4) == 1, "the bar changed");
          CHECK(at_tempo(c, 120, 4, 4) == 0, "nothing changed");
+         /* INTL: its cycle at the tempo; the main OS's timer takes a step more at each turn, which the text has too */
+         CHECK(pc->value_to_text(c, LFO + 6, 127, t, sizeof t) && !strcmp(t, "127 (27.9 ms)"), "INTL 127 at 120 BPM: %s", t);
+         CHECK(pc->value_to_text(c, LFO + 6, 0, t, sizeof t) && !strcmp(t, "0 (off)"), "INTL 0: %s", t);
+         CHECK(pc->text_to_value(c, LFO + 6, "27.9 ms", &v) && v == 127 && pc->text_to_value(c, LFO + 6, "off", &v) && v == 0, "INTL typed 27.9 ms: %g", v);
+         for (int on = 1; on >= 0; --on) {   /* so the host is told when the tempo moves, a few times a second at most */
+            set_params(c, (Set[]){{LFO + 6, on ? 6 : 0}}, 1);
+            for (int i = 0; i < 200; ++i) at_tempo(c, 120, 4, 4);   /* what was due before */
+            int asked = 0;
+            for (int i = 0; i < 200; ++i) asked += at_tempo(c, i & 1 ? 121 : 120, 4, 4);
+            CHECK(on ? asked > 0 && asked < 20 : !asked, "INTL %d: asked %d times in 200 tempo changes", on ? 6 : 0, asked);
+         }
          set_params(c, (Set[]){{LFO + 4, 0}, {LFO + 8 + 4, 0}, {LFO + 16 + 4, 0}}, 3);
          at_tempo(c, 120, 4, 4);
          CHECK(at_tempo(c, 140, 4, 4) == 0, "no LFO reads in Hz");
@@ -585,6 +596,10 @@ int main(int argc, char **argv) {
             {14, 2, {"stopped", "2.00 Hz", "8.00 Hz", "18.0 Hz", "31.5 Hz"}},
             {14, 4, {M "99.0%", M "50.3%", "0.0%", "+50.3%", "+99.0%"}},
             {14, 5, {"0" DEG, "45" DEG, "90" DEG, "135" DEG, "179" DEG}},
+            {9, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}}, {10, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}},   /* MIX: the wet's share */
+            {11, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}}, {13, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}},
+            {14, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}}, {12, 3, {"0.0%", "25.2%", "50.4%", "75.6%", "100%"}},   /* RINGMOD's: of 127 */
+            {13, 1, {"0 oct", "0.93 oct", "1.96 oct", "3.33 oct", "8.64 oct"}},   /* DEP: the middle notch's sweep, CNTR 64 */
          };
          static const char *const inp[5] = {M "\xe2\x88\x9e dB", M "12.0 dB", "0.0 dB", "+7.0 dB", "+11.9 dB"};
          static const double at[5] = {0, 32, 64, 96, 127};
@@ -622,7 +637,7 @@ int main(int argc, char **argv) {
                   for (int n = 0; n < 6; ++n) CHECK(!strstr(u, four[n]), "machine %d knob %d: '%s'", m, id, u);
                }
                const bool page = id >= AMP && id != AMP + 6 && id != FILT + 2 && id != FILT + 3;   /* all but PAN, HPQ, LPQ */
-               static const uint8_t synth[8] = {0x80, 0, 0xe3, 0xbf, 0x90, 0xe6, 0xea, 0xa4};
+               static const uint8_t synth[8] = {0x80, 0x01, 0xe7, 0xbf, 0xb0, 0xe6, 0xea, 0xa4};   /* NOIS ST, SAW UNIX, ENS CHRL */
                CHECK(ens || !strchr(t, '(') == !(page || (m >= FX0 && id < 8 && has[m - FX0][id]) || (m < FX0 && id < 8 && synth[m] >> id & 1)), "machine %d knob %d: '%s'", m, id, t);
             }
             e->destroy(e);
@@ -697,11 +712,17 @@ int main(int argc, char **argv) {
             e->destroy(e);
          }
          {
-            const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 13)->id);   /* PHASER: CNTR is no DEL */
+            const clap_plugin_t *e = factory->create_plugin(factory, &counter, factory->get_plugin_descriptor(factory, 13)->id);   /* PHASER: DEP's sweep is around CNTR */
             CHECK(e->init(e) && e->activate(e, 48000, 1, 64) && e->start_processing(e), "start");
             at_tempo(e, 120, 4, 4);
             set_params(e, (Set[]){{0, 3}}, 1);
-            CHECK(at_tempo(e, 120, 4, 4) == 0, "PHASER has no text of another knob's");
+            int asked = 0;
+            for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
+            CHECK(asked == 1, "PHASER's CNTR moved DEP's text: asked %d times", asked);
+            set_params(e, (Set[]){{2, 9}, {3, 20}}, 2);   /* SPD and MIX are no one's */
+            asked = 0;
+            for (int i = 0; i < 200; ++i) asked += at_tempo(e, 120, 4, 4);
+            CHECK(!asked, "asked %d times for nothing", asked);
             e->stop_processing(e);
             e->deactivate(e);
             e->destroy(e);
