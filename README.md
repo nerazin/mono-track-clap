@@ -457,6 +457,9 @@ The FX machines' knobs have what they do beside their number, in the host as `64
 | MIX: REVERB, CHORUS, DYNAMIX, PHASER, FLANGER | % of the wet, (1 − MIX) × dry + MIX × wet | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
 | RINGMOD MIX | % of the sound ring-modulated: the input at 127/128 − MIX, the ring at MIX | 0.0 | 25.2 | 50.4 | 75.6 | 100 |
 | PHASER DEP | octaves the middle notch sweeps across, around CNTR: at CNTR 64 | 0 | 0.93 | 1.96 | 3.33 | 8.64 |
+| REVERB DAMP | Hz: the longest delay line's corner to the shortest's | open | 3.0–6.3k | 888–2.8k | 293–1.5k | 106–821 |
+| RINGMOD WAVE | sine to triangle (64) to square, and how far | sine | tri 50% | tri | sqr 50% | sqr 98% |
+| RINGMOD EXT | % of the carrier that is the external input | 0.0 | 25.2 | 50.4 | 75.6 | 100 |
 
 - They come from the machines' own arithmetic, rounding included: DEC, HP, LP, and DYNAMIX's ATK, REL and RMS go in whole steps, cut off (63.9 is 63), DEC's in steps of two.
 - **REL has no one time.** The gain moves with ATK's time, except on samples where its target has just risen, and those take REL's. So REL is
@@ -469,7 +472,10 @@ The FX machines' knobs have what they do beside their number, in the host as `64
 - **MIX** is a straight crossfade, measured on each machine: the output moves along a line with it, and on REVERB and CHORUS, whose wet comes later, an impulse's
   first sample is the dry's share. DYNAMIX's wet is the compressed sound, PHASER's and FLANGER's already have some of the dry in them.
 - **PHASER DEP** goes by CNTR, its locks and modulation too: the sweep is CNTR' ± DEP × (1 − |CNTR'|) in the stages' coefficient, so it narrows towards CNTR's ends.
-- **No value:** RINGMOD's EXT and WAVE, and REVERB's DAMP (each delay line has its own corner).
+- **DAMP** is a one-pole low-pass in each of the delay lines, each its own: the text has the longest line's corner and the shortest's (the last two lines share one),
+  from their coefficients, as DEC's time is. The tail darkens between them.
+- **RINGMOD's WAVE** is a triangle at 64, measured: its 3rd and 5th harmonics are 18 and 28 dB down, a triangle's 19 and 28. Above 64 it fades into a square at a
+  fifth of the level. The blends are measured as lines between their sounds, on each machine.
 - As SPD's and DTIM's, in the editor they are of what sounds: a held step's lock, a sounding lock and the host's modulation count (DEL's on DEP too), but not an LFO.
 
 AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and its number:
@@ -496,7 +502,8 @@ AMP, FILT and TRK LV have the same on every machine, TRK LV between its name and
 - **HOLD and PORT** follow the host's tempo and bar as DTIM does, and read in ms under 30 ms. HOLD counts in blocks and comes up to 1 ms short.
 - **They round differently**, and the texts go by it: ATK and PORT are cut off to whole steps (63.9 is 63), both DECs and REL go up to the next (63.1 is 64).
 - **AMP DEC and REL**, measured: at 126 the sound is down by 60 dB after 91 s. The formula says 112, but the DSP cuts each step off to 24 bits.
-- **No value:** PAN, HPQ and LPQ.
+- **No value:** PAN, whose signed number is its place (constant power, −3 dB each side in the middle), and HPQ and LPQ, whose resonance follows the cutoff,
+  and with the key tracking the note.
 
 So has EFX on every machine (DTIM as above), and the synth machines' SYN:
 
@@ -523,6 +530,13 @@ So has EFX on every machine (DTIM as above), and the synth machines' SYN:
 | SAW UNIX | dB of the inner pair against the outer | −∞ | −12.0 | −6.0 | −2.5 | −0.1 |
 | NOIS ST | % wide: each side (1 + ST) / 2 of its own noise and (1 − ST) / 2 of the other's | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
 | ENS CHRL | % of the chorus, the dry at the rest | 0.0 | 25.0 | 50.0 | 75.0 | 99.2 |
+| ENS CHRW | dB each side's chorus is at on the other side | 0.0 | −1.2 | −2.5 | −4.1 | −6.0 |
+| ENS WAVE | saw to pulse, and how far | saw | pulse 25% | pulse 50% | pulse 76% | pulse |
+| NOIS RED | white (a quarter as loud) to pink (64) to red, and how far | white | pink 50% | pink | red 50% | red 98% |
+| SAW SUBX | % of the way to a saw an octave down: every other edge of the main saw raised | 0.0 | 50.2 | 66.8 | 75.1 | 80.0 |
+| FM+ STAT 1FB, DYN 2FB | radians the operator's own last sample moves its phase by, at full scale | 0.00 | 0.79 | 1.57 | 2.36 | 3.12 |
+| DYN 1FEN | Hz its envelope starts operator 1 off by, in the first block: at 1FRQ 64 | −1.24k | −344 | 0 | +1.38k | +4.86k |
+| DYN 1VEN | dB operator 1 starts at, as 1VOL's: at 1VOL 64 | 0.0 | 0.0 | 0.0 | +24.6 | +23.8 |
 
 - **SRR** reads what it samples at, which its images show. A block's first sample comes early, since the phase it carries over loses half of its fraction, so that is
   0.1 to 2.5% more than 44.1 kHz / (1 + 0.1172 × SRR). Some neighbours have the same rate.
@@ -533,7 +547,11 @@ So has EFX on every machine (DTIM as above), and the synth machines' SYN:
 - **The ENVs** have their top at 64. Above it PAR's grow louder as 2VOL does, which their time leaves out.
 - **PW** is without PWAD's sweep, UNIW's inner pair on SAW goes half as far, and EQG, DBAS, DWID and TONE go in whole steps, cut off. SRR and SAW's UNIW round.
 - **ST** widens only with STON on, which reads `ON`; off, both sides have the left one's mix. STON and PULS's PWRS have the unit's own `ON` and `OFF`.
-- **No value:** SUBX, ENS's WAVE, CHRW, NOIS's RED, FM+'s feedbacks and DYN's 1FEN and 1VEN.
+- **SUBX** in dB would depend on the note: the oscillator's leaky integrator and DC blocker take 4.7 dB (at 58 Hz) to 7 dB (at 1.9 kHz) more from the octave
+  down than from the fundamental, measured. Its share of the raised edges is the same on every note; the octave down grows with it on any one note, measured.
+- **1FEN and 1VEN** start where their text says and fall back, faster the further from 64 (so 96 can start higher than 127). 1FEN goes by 1FRQ, below 64 half as far;
+  1VEN by 1VOL, with which it can push the level through 0, so it starts inverted: at 1VOL 64 1VEN 0 starts at full level, upside down, and dips through
+  silence on its way back.
 
 Typed, in the editor or the host, a value with its unit picks the knob's nearest tenth, or a whole value that reads the same: `8 Hz`, `1.2k`, `250 ms`, `-20 dB`, `35%`,
 `2:1`, `90 deg`, `off`; on the SPDs also a period, `2 s`; on HOLD and PORT a length, as on DTIM (`1/8T`, `250 ms`); on BASE and WDTH from the note
@@ -732,7 +750,7 @@ MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; a
 300 BPM, a step's echo comes (DTIM + 1) / 256 of a whole note after it, within 5 samples and 0.12%. And it measures the FX machines' values on the machines: levels, LFO rates, echoes, sweeps, feedback,
 the threshold and ratio, ATK as heard, the gate's hold, the filters' −3 dB points and the notch, all from their sound or their LFOs; DYNAMIX's REL and REVERB's DEC from their coefficients. So it does AMP's and FILT's: the envelopes' times, HOLD and PORT block by block, VOL, LEVEL and
 DIST as levels, and the filters' places by their peaks, with the key tracking on several notes. And EFX's and the synth machines': the bell's peak and level, SRR's images, the echoes' levels, sides and filters, the detuned
-oscillators and the subs in the spectrum, the pulses' width, each machine's pitch, the FM operators' steps, levels and envelopes and TONE behind them, how far an LFO of each wave, and ADD, moves the pitch, MIX as a crossfade on six machines, ST's width, UNIX's level, CHRL's chorus, INTL's cycle at five tempos, and the notch PHASER's DEP sweeps. All three also pass
+oscillators and the subs in the spectrum, the pulses' width, each machine's pitch, the FM operators' steps, levels and envelopes and TONE behind them, how far an LFO of each wave, and ADD, moves the pitch, MIX as a crossfade on six machines, ST's width, UNIX's level, CHRL's chorus, INTL's cycle at five tempos, the notch PHASER's DEP sweeps, the blends of RED, both WAVEs and EXT as lines between their sounds, SUBX's octave down, CHRW's crossfeed, the FM+ feedbacks' phase, and where 1FEN and 1VEN start. All three also pass
 under AddressSanitizer and UBSan and as an Intel build under Rosetta, and the
 bundle passes `clap-trap` at 44.1, 48 and 96 kHz.
 

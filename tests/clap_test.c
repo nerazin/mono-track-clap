@@ -369,9 +369,17 @@ int main(int argc, char **argv) {
          CHECK(pe->text_to_value(e, SYN, "+7", &v) && pe->value_to_text(e, SYN, v, t, sizeof t) && !strcmp(t, "+7 st"), "typed +7: %s", t);
          CHECK(pe->text_to_value(e, SYN, "7.02", &v) && pe->value_to_text(e, SYN, v, t, sizeof t) && !strcmp(t, "+7.02 st (3/2)"), "typed 7.02: %s", t);
          CHECK(pe->text_to_value(e, SYN, "off", &v) && pe->value_to_text(e, SYN, v, t, sizeof t) && !strcmp(t, "OFF"), "typed off: %s", t);
-         CHECK(pe->value_to_text(e, SYN + 3, 20, t, sizeof t) && !strcmp(t, "20.0"), "WAVE stays a number: %s", t);
+         CHECK(pe->value_to_text(e, SYN + 3, 20, t, sizeof t) && !strcmp(t, "20.0 (pulse 16%)"), "WAVE from saw to pulse: %s", t);
          CHECK(pe->text_to_value(e, SYN, "3/2", &v) && pe->value_to_text(e, SYN, v, t, sizeof t) && !strcmp(t, "+7.02 st (3/2)"), "typed 3/2: %s", t);
          CHECK(pe->value_to_text(e, SYN + 4, 64, t, sizeof t) && !strcmp(t, "0.0 (50.0%)"), "ENS PW is bipolar: %s", t);
+         e->destroy(e);
+      }
+      {   /* DYN's 1VEN starts from 1VOL, and 1FEN goes by 1FRQ's ratio */
+         const clap_plugin_t *e = create(7);
+         const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
+         set_params(e, (Set[]){{SYN + 2, 32}, {SYN, 32}}, 2);
+         CHECK(pe->value_to_text(e, SYN + 3, 64, t, sizeof t) && !strcmp(t, "0.0 (\xe2\x88\x92" "12.0 dB)"), "1VEN at 1VOL 32: %s", t);
+         CHECK(pe->value_to_text(e, SYN + 1, 127, t, sizeof t) && !strcmp(t, "+63.0 (+2.43 kHz)"), "1FEN at 1FRQ 32: %s", t);
          e->destroy(e);
       }
       {   /* the SYN knobs the unit shows as words or ratios */
@@ -380,12 +388,12 @@ int main(int argc, char **argv) {
             {5, SYN, 60, "1/2"}, {5, SYN, 27, "5/32"}, {5, SYN + 4, 5, "1/32"}, {5, SYN + 4, 127, "4"}, {6, SYN + 2, 85, "1.25"},
             {7, SYN, 0, "0.0"}, {7, SYN, 1, "1/64"}, {7, SYN, 3, ".046"}, {7, SYN, 64, "1.0"}, {7, SYN, 96, "1.5"}, {7, SYN, 71, "1.10"},
             {7, SYN, 127, "2.0"}, {7, SYN + 4, 2, ".001"}, {7, SYN + 4, 24, "9/64"}, {7, SYN + 4, 74, "1.33"}, {7, SYN + 4, 127, "4.0"},
-            {7, SYN + 1, 64, "0.0"}, {7, SYN + 3, 60, "-4.0"},
+            {7, SYN + 1, 64, "0.0 (0 Hz)"}, {7, SYN + 3, 60, "-4.0 (\xe2\x88\x92" "2.5 dB)"},
          };
          static const struct { int machine, id; const char *typed, *text; } typed[] = {
             {5, SYN, "3/16", "3/16"}, {5, SYN, "1.3", "1.25"}, {6, SYN + 4, "0.2", "3/16"}, {7, SYN, "1.5", "1.5"}, {7, SYN, ".3", ".300"},
             {7, SYN + 4, "9/64", "9/64"}, {7, SYN + 4, "2", "2.0"}, {7, SYN + 4, "4", "4.0"}, {1, SYN + 2, "on", "ON"},
-            {7, SYN + 1, "+0.0", "0.0"}, {7, SYN + 1, "-0", "0.0"}, {7, SYN + 1, "-0.04", "0.0"}, {7, SYN + 1, "-0.06", "-0.1"},
+            {7, SYN + 1, "+0.0", "0.0 (0 Hz)"}, {7, SYN + 1, "-0", "0.0 (0 Hz)"}, {7, SYN + 1, "-0.04", "0.0 (0 Hz)"}, {7, SYN + 1, "-0.06", "-0.1 (\xe2\x88\x92" "0.01 Hz)"},
             {7, SYN, ".000", ".000"}, {7, SYN + 4, ".000", ".000"}, {7, SYN, ".125", ".125"}, {7, SYN, "1/8", "1/8"}, {7, SYN, "0", "0.0"},
          };
          for (unsigned i = 0; i < sizeof shown / sizeof shown[0]; ++i) {
@@ -600,6 +608,8 @@ int main(int argc, char **argv) {
             {11, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}}, {13, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}},
             {14, 3, {"0.0%", "25.0%", "50.0%", "75.0%", "99.2%"}}, {12, 3, {"0.0%", "25.2%", "50.4%", "75.6%", "100%"}},   /* RINGMOD's: of 127 */
             {13, 1, {"0 oct", "0.93 oct", "1.96 oct", "3.33 oct", "8.64 oct"}},   /* DEP: the middle notch's sweep, CNTR 64 */
+            {9, 1, {"open", "3.0\xe2\x80\x93" "6.3k", "888\xe2\x80\x93" "2.8k", "293\xe2\x80\x93" "1.5k", "106\xe2\x80\x93" "821 Hz"}},   /* DAMP: its lines' corners */
+            {12, 0, {"sine", "tri 50%", "tri", "sqr 50%", "sqr 98%"}}, {12, 1, {"0.0%", "25.2%", "50.4%", "75.6%", "100%"}},   /* RINGMOD's WAVE and EXT */
          };
          static const char *const inp[5] = {M "\xe2\x88\x9e dB", M "12.0 dB", "0.0 dB", "+7.0 dB", "+11.9 dB"};
          static const double at[5] = {0, 32, 64, 96, 127};
@@ -637,7 +647,7 @@ int main(int argc, char **argv) {
                   for (int n = 0; n < 6; ++n) CHECK(!strstr(u, four[n]), "machine %d knob %d: '%s'", m, id, u);
                }
                const bool page = id >= AMP && id != AMP + 6 && id != FILT + 2 && id != FILT + 3;   /* all but PAN, HPQ, LPQ */
-               static const uint8_t synth[8] = {0x80, 0x01, 0xe7, 0xbf, 0xb0, 0xe6, 0xea, 0xa4};   /* NOIS ST, SAW UNIX, ENS CHRL */
+               static const uint8_t synth[8] = {0x80, 0x03, 0xf7, 0xbf, 0xf8, 0xee, 0xea, 0xee};   /* all but STON, PWRS, the ratios and intervals, UNIX on SAW, SUB on PULS */
                CHECK(ens || !strchr(t, '(') == !(page || (m >= FX0 && id < 8 && has[m - FX0][id]) || (m < FX0 && id < 8 && synth[m] >> id & 1)), "machine %d knob %d: '%s'", m, id, t);
             }
             e->destroy(e);
@@ -1030,7 +1040,10 @@ int main(int argc, char **argv) {
             {2, 1, 0, 0, "20 ct", 47}, {2, 1, 0, 0, PM "20 ct", 47}, {2, 1, 0, 0, M "40/+41 ct", 96}, {2, 1, 0, 0, "55 ct", 127}, {2, 1, 0, 0, "60 ct", -1}, {2, 1, 0, 0, "-20 ct", -1}, {3, 1, 0, 0, "10 cent", 47}, {3, 1, 0, 0, "0.1 st", 47}, {3, 1, 0, 0, "5.5 ct", 26},
             {2, 0, 0, 0, "-6 dB", 64}, {2, 0, 0, 0, "-5 dB", 72}, {2, 0, 0, 0, "0 dB", 127}, {2, 0, 0, 0, M "\xe2\x88\x9e dB", 0}, {2, 0, 0, 0, "2 dB", -1}, {3, 4, 0, 0, "25%", 31.3}, {3, 4, 0, 0, "50%", 64}, {3, 4, 0, 0, "101%", -1}, {3, 5, 0, 0, "1 Hz", 47.6}, {3, 5, 0, 0, "2 s", 24}, {3, 5, 0, 0, "stopped", 0}, {3, 5, 0, 0, "3 Hz", -1},
             {5, 1, 0, 0, "x1.1", 89.6}, {5, 1, 0, 0, "1.25x", 127}, {5, 1, 0, 0, X "0.875", 32}, {5, 1, 0, 0, "x2", -1}, {5, 1, 0, 0, "1 st", 79}, {5, 2, 0, 0, "-12 dB", 32}, {5, 2, 0, 0, "0 dB", 64}, {5, 2, 0, 0, "0.1 dB", -1}, {5, 2, 0, 0, "50 dB", -1}, {5, 2, 0, 0, "10 s", 80}, {5, 2, 0, 0, "639 ms", 96}, {5, 2, 0, 0, "41 ms", 127}, {5, 2, 0, 0, "5 ms", -1}, {5, 2, 0, 0, "-5 ms", -1}, {5, 2, 0, 0, "0 ms", -1}, {5, 2, 0, 0, "90", 90},
-            {5, 5, 0, 0, "0 dB", 64}, {5, 5, 0, 0, "-12 dB", 32}, {5, 5, 0, 0, "10 s", -1}, {5, 5, 0, 0, "+14 dB", 96}, {5, 5, 0, 0, "19 dB", 127}, {5, 5, 0, 0, "20 dB", -1}, {7, 2, 0, 0, "+11.5 dB", 86}, {5, 6, 0, 0, "1 kHz", 66}, {5, 6, 0, 0, "894 Hz", 64}, {5, 6, 0, 0, "50 kHz", -1}, {7, 2, 0, 0, "-24.1 dB", 16}, {7, 1, 0, 0, "10 dB", 74}, {1, 7, 0, 0, "10", 74}, {2, 2, 0, 0, "64", 64}, {4, 5, 0, 0, "64", 64},
+            {5, 5, 0, 0, "0 dB", 64}, {5, 5, 0, 0, "-12 dB", 32}, {5, 5, 0, 0, "10 s", -1}, {5, 5, 0, 0, "+14 dB", 96}, {5, 5, 0, 0, "19 dB", 127}, {5, 5, 0, 0, "20 dB", -1}, {7, 2, 0, 0, "+11.5 dB", 86}, {5, 6, 0, 0, "1 kHz", 66}, {5, 6, 0, 0, "894 Hz", 64}, {5, 6, 0, 0, "50 kHz", -1}, {7, 2, 0, 0, "-24.1 dB", 16}, {7, 1, 0, 0, "10 dB", -1}, {7, AMP + 6, 0, 0, "10 dB", 74},   /* 1FEN is in Hz; PAN has no unit, so a number with any is its number */
+            {7, 1, 0, 0, "+1.38 kHz", 96}, {7, 1, 0, 0, "-1.24 kHz", 0}, {7, 1, 0, 0, "0 Hz", 64}, {7, 3, 0, 0, "+24.6 dB", 96}, {7, 6, 0, 0, "1.57 rad", 64}, {5, 3, 0, 0, "3.12 rad", 127},
+            {1, 1, 0, 0, "pink", 64}, {1, 1, 0, 0, "red 50%", 96}, {1, 1, 0, 0, "White", 0}, {1, 1, 0, 0, "pink 200%", -1}, {4, 3, 0, 0, "pulse", 127}, {4, 3, 0, 0, "saw", 0}, {4, 6, 0, 0, "-6 dB", 127},
+            {2, 4, 0, 0, "66.8%", 64}, {2, 4, 0, 0, "+2.5 dB", -1}, {9, 1, 0, 0, "888\xe2\x80\x93" "2.8k", 64}, {9, 1, 0, 0, "open", 0}, {9, 1, 0, 0, "1 kHz", -1}, {12, 0, 0, 0, "tri", 64}, {12, 0, 0, 0, "sqr 50%", 96}, {12, 1, 0, 0, "50%", 63.5}, {1, 7, 0, 0, "10", 74}, {2, 2, 0, 0, "64", 64}, {4, 5, 0, 0, "64", 64},
          };
          for (unsigned i = 0; i < sizeof typed / sizeof typed[0]; ++i) {
             const clap_plugin_t *b = create(typed[i].machine);

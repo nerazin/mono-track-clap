@@ -2337,7 +2337,7 @@ int main(int argc, char **argv) {
       const SEL enter = @selector(insertNewline:), esc = @selector(cancelOperation:);
       enum { MACHINES = 15, ENS = 11 };
       static const char *const fx[MACHINES] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger", "sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn"};
-      static const int lines[MACHINES] = {1, 6, 8, 8, 2, 7, 7, 1, 1, 6, 7, 3, 5, 5, 3};   /* knobs of SYN with a second line; 7 of AMP, 6 of FILT, all of EFX and the LFO's SPD, INTL and DPTH have one */
+      static const int lines[MACHINES] = {1, 7, 8, 8, 4, 7, 7, 1, 2, 7, 7, 5, 6, 5, 6};   /* knobs of SYN with a second line; 7 of AMP, 6 of FILT, all of EFX and the LFO's SPD, INTL and DPTH have one */
       W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
       W.releasedWhenClosed = NO;
       clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};

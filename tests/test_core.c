@@ -977,6 +977,147 @@ static void more_values(void) {
          const double got = span > 0 ? log2(mu_notch(g + span) / mu_notch(g - span)) : 0;
          near_to("DEP", 1000 * c + d, got, mu_value(MU_DEP_PH, d << 16, c << 16), 2e-3);
       }
+   /* the blends, each a line between its sounds: NOIS's RED (white x 1/4, pink, red), ENS's WAVE (saw, pulse), RINGMOD's WAVE (sine, triangle,
+      square, with DC in and MIX 127) and EXT (the internal carrier and the external one) */
+   for (int kind = 0; kind < 4; ++kind) {
+      static double z[5][N];
+      static const int at3[5] = {0, 32, 64, 96, 127};
+      for (int k = 0; k < 5; ++k) {
+         if (kind == 0) {
+            static MonoGnd g;
+            int32_t syn[8] = {64 << 16, at3[k] << 16, 64 << 16}, out[2][MG_FRAMES];
+            mg_init(&g, 1);
+            for (int b = 0; b < N / MG_FRAMES; ++b) { mg_block(&g, syn, 0, out); for (int j = 0; j < MG_FRAMES; ++j) z[k][b * MG_FRAMES + j] = out[0][j] / 8388608.0; }
+         } else if (kind == 1) {
+            const int32_t syn[8] = {0, 0, 0, at3[k] << 16, 40 << 16};
+            machine_run(MT_ENS, syn, 0x3000, z[k], N);
+         } else {
+            fx_knobs(kind == 2 ? at3[k] : 0, kind == 3 ? at3[k] : 0, 0, 127, 0, 0, 0, 64);
+            fx_start(MT_RINGMOD);
+            noise_seed = 3;
+            for (int b = 0; b < N / MT_FRAMES; ++b) {
+               double x[MT_FRAMES], o[2][MT_FRAMES];
+               for (int j = 0; j < MT_FRAMES; ++j) {
+                  x[j] = kind == 2 ? 0.25 : noise();
+                  fx.ext[0][j] = fx.ext[1][j] = (int32_t)lrint(0.5 * sin(2 * M_PI * 3000.0 * (b * MT_FRAMES + j) / 44100) * 8388607);
+               }
+               fx_block(x, o);
+               memcpy(z[k] + b * MT_FRAMES, o[0], sizeof o[0]);
+            }
+         }
+      }
+      const MuKind mk = kind == 0 ? MU_RED : kind == 1 ? MU_EWAVE : kind == 2 ? MU_RWAVE : MU_RING;
+      const double top = mu_value(mk, 127 << 16, 0);
+      double worst = 0;
+      for (int k = 1; k < 4; ++k) {
+         const double x = mu_value(mk, at3[k] << 16, 0) / (mk == MU_RING ? 100 : 1);
+         for (int n = 0; n < N; ++n) {
+            double want;
+            if (mk == MU_RED || mk == MU_RWAVE) want = x <= 1 ? (1 - x) * z[0][n] + x * z[2][n] : z[2][n] + (x - 1) / (top - 1) * (z[4][n] - z[2][n]);
+            else want = (1 - x) * z[0][n] + x * z[4][n];
+            worst = fmax(worst, fabs(z[k][n] - want));
+         }
+      }
+      static const char *const name[4] = {"RED", "ENS's WAVE", "RINGMOD's WAVE", "EXT"};
+      near_to(name[kind], 0, worst * 8388608, 0, kind == 2 ? 600 : kind == 1 ? 200 : 12);   /* LSBs: RINGMOD's carrier goes through a DC blocker x 16, ENS's heights are cut off and integrated */
+   }
+   /* SAW's SUBX: the octave down against the fundamental grows with the share of the raised impulses, (high - low) / (high + low), the oscillator's
+      filters taking the same from it on any one note (4.7 dB at 58 Hz to 7 dB at 1.9 kHz) */
+   {
+      static double x[1 << 16];
+      for (int pitch = 0x1800; pitch <= 0x4000; pitch += 0x1400) {
+         const double hz = ms_freq(pitch) / 16777216.0 / 8388608.0 * 0x17c6f9 * 44100 / 8192;
+         double top = 0;
+         for (int k = 127; k > 0; k -= 17) {
+            const int32_t syn[8] = {0, 0, 0, 0, k << 16};
+            machine_run(MT_SAW, syn, pitch, x, 1 << 16);
+            const double f = strongest(x, 1 << 16, hz, 0.1), ratio = line(x, 1 << 16, f / 2, 44100) / line(x, 1 << 16, f, 44100);
+            if (k == 127) top = ratio;
+            near_to("SUBX", 1000 * (pitch >> 11) + k, ratio / top, mu_value(MU_SUBX, k << 16, 0) / mu_value(MU_SUBX, 127 << 16, 0), 0.01);
+         }
+      }
+      near_to("SUBX 0", 0, mu_value(MU_SUBX, 0, 0), 0, 0);
+   }
+   /* ENS's CHRW: each side's chorus on the other at 1 - CHRW / 2. The chorus alone, mono in, centred: the left and right together less the
+      dry part are (1 + across) / 2 of what they are at CHRW 0 */
+   {
+      enum { B = 600 };
+      static double sum0[B * MS_FRAMES];
+      int32_t pan[2];
+      ms_pan(0x400000, pan);
+      for (int k = 0; k < 128; k += 21) {
+         static MonoSwave sw;
+         const int32_t syn[8] = {0, 0, 0, 0, 0, 127 << 16, k << 16};
+         ms_init(&sw, MS_ENS);
+         noise_seed = 11;
+         double num = 0, den = 0;
+         for (int b = 0; b < 300 + B; ++b) {
+            int32_t io[2][MS_FRAMES], in[MS_FRAMES];
+            for (int j = 0; j < MS_FRAMES; ++j) in[j] = io[0][j] = io[1][j] = (int32_t)lrint(noise() * 8388607);
+            const double dry = 1 - sw.level / 8388608.0;
+            ms_chorus(&sw, syn, pan, io);
+            if (b < 300) continue;
+            for (int j = 0; j < MS_FRAMES; ++j) {
+               const int n = (b - 300) * MS_FRAMES + j;
+               const double s2 = (io[0][j] + io[1][j] - 2 * dry * in[j]) / 8388608.0;
+               if (k == 0) sum0[n] = s2;
+               num += s2 * sum0[n];
+               den += sum0[n] * sum0[n];
+            }
+         }
+         near_to("CHRW", k, 20 * log10(2 * num / den - 1), mu_value(MU_CHRW, k << 16, 0), 0.02);
+      }
+   }
+   /* the FM+ feedbacks: the phase the operator's own last sample moves it by, at its largest, in a table of 8192 */
+   for (int m = MT_STAT; m <= MT_DYN; m += 2)
+      for (int k = 16; k < 128; k += 37) {
+         static MonoFm fm;
+         int32_t syn[8] = {64 << 16, 64 << 16, 64 << 16, 64 << 16, 64 << 16, 64 << 16, 64 << 16, 64 << 16}, out[16];
+         syn[m == MT_STAT ? 3 : 6] = k << 16;
+         mf_init(&fm, m - MT_STAT);
+         double most = 0;
+         for (int b = 0; b < 4000; ++b) {
+            mf_block(&fm, syn, 0x3000 + b % 7, !b, out);
+            most = fmax(most, fabs((double)fm.fbo.fb / 16777216));
+         }
+         near_to("an FM+ feedback", 1000 * m + k, 2 * M_PI * most / 8192 / mu_value(MU_FBFM, k << 16, 0), 1, 0.01);
+      }
+   /* DYN's 1FEN: how far its envelope moves operator 1's frequency in the first block, x 1FRQ's ratio; 1VEN: the level operator 1 starts at */
+   for (int r = 32; r < 128; r += 32)
+      for (int k = 0; k < 128; k += 9 - (k == 126)) {
+         static MonoFm fm;
+         int32_t syn[8] = {r << 16, k << 16, 64 << 16, 64 << 16, 64 << 16, 0, 0, 64 << 16}, mod[MF_N];
+         const mf_acc base = mf_sat48(mf_dmul(0x0be37c, mf_freq(0x3000)));
+         double inc[2];
+         for (int j = 0; j < 2; ++j) {
+            syn[1] = j ? k << 16 : 64 << 16;
+            mf_init(&fm, MF_DYN);
+            mf_trig(&fm, syn);
+            mf_dyn(&fm, syn, base, mod);
+            inc[j] = (double)fm.op[0].inc;
+         }
+         near_to("1FEN", 1000 * r + k, (inc[1] - inc[0]) * 88200 / (8192.0 * 16777216), mu_value(MU_FEN, k << 16, r << 16), 1e-6 + 1e-6 * fabs(mu_value(MU_FEN, k << 16, r << 16)));
+      }
+   for (int v = 16; v < 128; v += 24)
+      for (int k = 0; k < 128; k += 9 - (k == 126)) {
+         static MonoFm fm;
+         int32_t syn[8] = {16 << 16, 64 << 16, v << 16, 64 << 16, 64 << 16, 0, 0, 64 << 16}, mod[MF_N];
+         const mf_acc base = mf_sat48(mf_dmul(0x0be37c, mf_freq(0x1800)));   /* a low operator, where adding the sample before is the gain 1VOL's text has */
+         double e[2] = {0, 0};
+         for (int j = 0; j < 2; ++j) {
+            syn[3] = j ? k << 16 : 64 << 16;
+            mf_init(&fm, MF_DYN);
+            mf_trig(&fm, syn);
+            const int32_t env0 = fm.env[1];
+            for (int b = 0; b < 300; ++b) {   /* the envelope held where its first block has it: the operator in that block rises from 0 */
+               fm.env[1] = env0;
+               mf_dyn(&fm, syn, base, mod);
+               if (b >= 200) for (int i = 0; i < MF_N; ++i) e[j] += (double)mod[i] * mod[i];
+            }
+         }
+         const double want = mu_value(MU_VEN, k << 16, v << 16) - mu_value(MU_VEN, 64 << 16, v << 16);
+         if (want > -60) near_to("1VEN", 1000 * v + k, 10 * log10(e[1] / e[0]), want, 0.15);
+      }
 }
 
 int main(void) {
