@@ -6,7 +6,7 @@
  *  - a held step's locked knob has a faint dot at the stored value, which follows the host's changes
  *  - clicking a knob while holding locks / unlocks it; CLR LOCKS clears the step
  *  - VEL and KEY SETUP open KIT ASSIGN's rows in windows that take the mouse while open
- *  - KEYBOARD CAPTURE is on in every new editor and survives a hide: 12345678qwertyui hold
+ *  - KEYBOARD CAPTURE is on in a new editor, or as DEFAULT kept it, and survives a hide: 12345678qwertyui hold
  *    trigs, by physical key; other keys stay the host's; off, the keyboard is ignored
  *  - holds end when the window hides, closes, or (for keys) loses focus
  *  - a drag is one gesture; a drag cut short by closing still ends its gesture
@@ -296,7 +296,7 @@ static Buf save(void) {
    Buf b;
    memset(&b, 0, sizeof b);
    clap_ostream_t os = {&b, w};
-   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.n == STATE, "save");
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8)), "save");   /* 8: KEYBOARD CAPTURE kept off */
    return b;
 }
 static Buf made;
@@ -1971,6 +1971,61 @@ int main(int argc, char **argv) {
    const uint64_t trigs0 = trigs();
    tap(18);
    CHECK((trigs() ^ trigs0) == 1, "a key in a new editor");
+   {   /* DEFAULT beside it: dim while capture is as this instance's editor opens; lit when not, and a click keeps that in the instance */
+      const NSRect keep = NSMakeRect(1224 + 128 - 52, 12 + 53 * 6 + 17, 52, 24);
+      const CGFloat kcx = 1224 + 38, y = NSMidY(keep);
+      const uint64_t dim = rectHash(keep);
+      CHECK(rectHash(NSMakeRect(1300, 331, 52, 10)) != rectHash(NSMakeRect(1300, 319, 52, 10)), "KEYBOARD CAPTURE's name is cut at its box");
+      CHECK(rectHash(NSMakeRect(1296, 345, 2, 28)) == rectHash(NSMakeRect(1216, 345, 2, 28)), "the boxes of KEYBOARD CAPTURE and DEFAULT meet");
+      const int steps0 = undoSteps;
+      dirties = 0;
+      click(NSMidX(keep), y);
+      CHECK(save().n == STATE && !dirties && W.firstResponder == V, "DEFAULT kept what is kept: %d dirty", dirties);
+      click(kcx, y);
+      CHECK(W.firstResponder != V && rectHash(keep) != dim && !dirties, "capture off, and DEFAULT is not lit");
+      click(NSMidX(keep), y);
+      Buf kept = save();
+      CHECK(kept.n == STATE + 1 && kept.d[7] == 8 && kept.d[STATE] == 1 && dirties == 1 && undoSteps == steps0 && rectHash(keep) == dim && W.firstResponder != V,
+            "kept off: %d bytes, version %d, %d dirty, %d steps", (int)kept.n, kept.d[7], dirties, undoSteps - steps0);
+      void (^reopen)(const clap_plugin_t *) = ^(const clap_plugin_t *x) {
+         const clap_plugin_gui_t *xg = x->get_extension(x, CLAP_EXT_GUI);
+         CHECK(xg->create(x, CLAP_WINDOW_API_COCOA, false) && xg->set_parent(x, &cw) && xg->show(x), "open");
+         V = W.contentView.subviews.firstObject;
+         pump();
+      };
+      gui->destroy(P);
+      reopen(P);
+      const uint64_t trigs1 = trigs();
+      tap(18);
+      CHECK(W.firstResponder != V && ![[V valueForKey:@"_keys"] boolValue] && trigs() == trigs1 && rectHash(keep) == dim, "reopened with capture on");
+      /* another instance opens with it on; one loaded from this state, off */
+      gui->destroy(P);
+      const clap_plugin_t *q = f->create_plugin(f, &host, P->desc->id);
+      CHECK(q && q->init(q), "another");
+      reopen(q);
+      CHECK(W.firstResponder == V, "another instance opened with capture off");
+      ((const clap_plugin_gui_t *)q->get_extension(q, CLAP_EXT_GUI))->destroy(q);
+      q->destroy(q);
+      q = f->create_plugin(f, &host, P->desc->id);
+      CHECK(q && q->init(q), "a third");
+      clap_istream_t is = {&kept, r};
+      kept.pos = 0;
+      CHECK(((const clap_plugin_state_t *)q->get_extension(q, CLAP_EXT_STATE))->load(q, &is), "load the kept state");
+      reopen(q);
+      CHECK(W.firstResponder != V, "loaded with it off, it opened with capture on");
+      ((const clap_plugin_gui_t *)q->get_extension(q, CLAP_EXT_GUI))->destroy(q);
+      q->destroy(q);
+      /* back on, and kept so: the state is version 6 again */
+      reopen(P);
+      click(kcx, y);
+      CHECK(W.firstResponder == V && rectHash(keep) != dim, "capture on, and DEFAULT is not lit");
+      shot(dir, "34_keep");
+      click(NSMidX(keep), y);
+      CHECK(save().n == STATE && save().d[7] == 6 && rectHash(keep) == dim, "kept on: %d bytes", (int)save().n);
+      gui->destroy(P);
+      reopen(P);
+      CHECK(W.firstResponder == V, "reopened with capture off");
+   }
    gui->destroy(P);
    [W close];
    P->destroy(P);

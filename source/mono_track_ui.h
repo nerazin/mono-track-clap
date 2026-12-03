@@ -67,6 +67,8 @@ void mt_ui_rec_turn(const clap_plugin_t *p, int id, double value);   /* sounds, 
 void mt_ui_rec_hold(const clap_plugin_t *p, int id, double value);   /* locks every step the playhead comes to, until id -1 */
 bool mt_ui_resize(const clap_plugin_t *p, int percent);   /* asks the host for the editor at this size; false if it won't */
 void mt_ui_resized(const clap_plugin_t *p);   /* the editor's new size has settled: the host should save it */
+bool mt_ui_keys_off(const clap_plugin_t *p);   /* KEYBOARD CAPTURE starts off in this instance's editor */
+void mt_ui_keep_keys(const clap_plugin_t *p, bool on);   /* DEFAULT: it starts so from now on; the host should save it */
 bool mt_ui_close_by_window(const clap_plugin_t *p);   /* this host notices only its window's own close button */
 bool mt_ui_close(const clap_plugin_t *p);   /* asks the host to close the editor, which it may do at once; false if it won't */
 void mt_ui_cycle(const clap_plugin_t *p, int spd, int mult, char *out, uint32_t cap);   /* an LFO's cycle as a note value that fits a tab; hidden: "" */

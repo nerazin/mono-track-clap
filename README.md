@@ -106,7 +106,7 @@ one at which new instances of every machine open. So do projects saved
 before 0.8.4 and instances whose editor was never opened. The default is kept in
 `~/Library/Application Support/Mono Track.settings`; delete its `editor_width` line to go back to 100%. The project saves each instance's size.
 Presets hold no size, where the host says that it is loading one, and undo does not move the window. A project saved by
-0.8.4 does not load in an older version.
+0.8.4 does not load in an older version, nor does an instance whose DEFAULT kept KEYBOARD CAPTURE off in one older than 0.17.7.
 
 The menu's last line, **Hide Precise Values**, leaves only the Monomachine's own numbers: it hides the LFOs' cycles (in their tabs
 too), DTIM's echo and every value in real units, in the editor and in the host's own texts. ENS's intervals and the FM+ ratios are
@@ -196,8 +196,9 @@ filter envelope and the LFOs, and ends locks.
 | **CLR LOCKS**, or the `D` key | Remove all locks from the held steps |
 | **REC**, or the `A` key | Live recording: see below. A press turns it on or off. Held down for longer than 0.25 s, it is on only until it is let go. |
 | **ERASE**, or the `S` key (held, while REC is on) | Take the trig and all the locks off every step the playhead comes to. |
+| **DEFAULT**, beside KEYBOARD CAPTURE | Lit while KEYBOARD CAPTURE is not as this instance's editor opens: a click makes it open that way, on or off. It is this instance's, kept in the project as the window's size is, and not in a preset; other instances open with it on. |
 | **NOTE ENDS** (on by default) | A MIDI note ends the locks of earlier steps. Off, only a trig or Stop ends them, as on the unit. |
-| **KEYBOARD CAPTURE** (on each time the editor opens; not saved) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. `A`, `S` and `D` under them are REC, ERASE and CLR LOCKS. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. What a key holds (a trig, ERASE, REC) ends when Cmd goes down, since macOS does not report releases while it is. |
+| **KEYBOARD CAPTURE** (on when the editor opens, unless DEFAULT kept it off in this instance) | `12345678` and `QWERTYUI` act as the 16 trigs of the page shown: tap to toggle, hold to edit. `A`, `S` and `D` under them are REC, ERASE and CLR LOCKS. They follow the key's position, so any keyboard layout works. Other keys stay with the host. The editor takes keys only while its window has the focus, which any click in it gives, a right-click too; off, every key but Esc stays with the host. What a key holds (a trig, ERASE, REC) ends when Cmd goes down, since macOS does not report releases while it is. |
 | **Esc** | Put back a pin being dragged, else close the SETUP window if one is open, else release every latched trig, else let go of a selected page, else ask the host to close the editor: one thing a press. While a value is typed, Esc only drops it. It works with KEYBOARD CAPTURE off too. A host that refuses gets the key. Bitwig 6.1 answers a plug-in's close request by closing the window but leaves the device's window button lit, so there Esc presses the window's own close button. |
 
 **REC** is the unit's LIVE RECORDING, for locks. While it is on and the host plays:

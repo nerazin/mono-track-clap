@@ -88,7 +88,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.17.5", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.17.7", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -233,6 +233,7 @@ typedef struct Plugin {
    void *gui;
    uint32_t gui_w, gui_h;             /* 0 until the editor is sized: it then opens at the default size */
    bool gui_opened;                   /* a state loaded from now on leaves the size alone */
+   bool keys_off;                     /* KEYBOARD CAPTURE starts off in the editor, as DEFAULT kept it */
    double mod[NPARAM];
    /* audio thread */
    bool active, direct, poly;
@@ -1346,22 +1347,28 @@ static const clap_plugin_params_t params = {params_count, params_info, params_ge
  * and every step's locks. Version 5 (0.6.0) adds KIT ASSIGN's 12 parameters.
  * Version 6 (0.8.4) ends with the editor's width (2 bytes), 0 for the default.
  * Version 7 (0.15.0) is the same, of an effect that starts on note 0. One that came with an older state
- * starts on C4 for good, and is still saved as version 6: it sounds as it was saved. */
+ * starts on C4 for good, and is still saved as version 6: it sounds as it was saved.
+ * Version 8 (0.17.7) adds a byte of flags: bit 0, KEYBOARD CAPTURE starts off (DEFAULT); bit 1, what version 7
+ * says. Only an instance with bit 0 is saved so, and never in a preset: others still load in older versions. */
 #define STATE_V1 (8 + 8 * 61)
 #define STATE_16(n) (8 + 8 * (n) + 2 + 16 * MT_LOCKS)
 #define STATE_64(n) (8 + 8 * (n) + 10 + MT_STEPS * MT_LOCKS)
 #define STATE_V6 (STATE_64(NPARAM) + 2)
+#define STATE_V8 (STATE_V6 + 1)
 /* The editor's size closest to this width: its own aspect, 0.5x to 2x. */
 static void gui_fit(double width, uint32_t *w, uint32_t *h) {
    *w = (uint32_t)lround(clamp(width, MT_GUI_W * 0.5, MT_GUI_W * 2.0));
    *h = *w * MT_GUI_H / MT_GUI_W;
 }
-/* A preset holds no editor size: what is loaded from one opens at the default. */
+/* A preset holds no editor size and no KEYBOARD CAPTURE: what is loaded from one opens as it would. */
 static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Plugin *s = p->plugin_data;
-   uint8_t buf[STATE_V6] = {0};
+   uint8_t buf[STATE_V8] = {0};
+   const bool zero = MT_FX(s->machine) && !atomic_load_explicit(&s->start_note, memory_order_relaxed), off = s->keys_off && context != CLAP_STATE_CONTEXT_FOR_PRESET;
+   const size_t size = off ? STATE_V8 : STATE_V6;
    memcpy(buf, machines[s->machine].magic, 4);
-   buf[7] = MT_FX(s->machine) && !atomic_load_explicit(&s->start_note, memory_order_relaxed) ? 7 : 6;
+   buf[7] = off ? 8 : zero ? 7 : 6;
+   if (off) buf[STATE_V6] = 1 | (zero ? 2 : 0);
    for (int i = 0; i < NPARAM; ++i)
       for (int b = 0; b < 8; ++b) buf[8 + 8 * i + b] = (uint8_t)(to_bits(value(s, i)) >> (8 * b));
    uint8_t *pat = buf + 8 + 8 * NPARAM;
@@ -1385,8 +1392,8 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
       buf[STATE_V6 - 2] = (uint8_t)w;
       buf[STATE_V6 - 1] = (uint8_t)(w >> 8);
    }
-   for (uint64_t done = 0; done < sizeof buf;) {
-      const int64_t n = st && st->write ? st->write(st, buf + done, sizeof buf - done) : -1;
+   for (uint64_t done = 0; done < size;) {
+      const int64_t n = st && st->write ? st->write(st, buf + done, size - done) : -1;
       if (n <= 0) return false;
       done += (uint64_t)n;
    }
@@ -1394,7 +1401,7 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
 }
 static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Plugin *s = p->plugin_data;
-   uint8_t buf[STATE_V6];
+   uint8_t buf[STATE_V8 + 1];   /* one more: a longer state is no state */
    uint64_t got = 0;
    while (got < sizeof buf) {
       const int64_t n = st && st->read ? st->read(st, buf + got, sizeof buf - got) : -1;
@@ -1403,10 +1410,10 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       got += (uint64_t)n;
    }
    if (got < 8 || memcmp(buf, machines[s->machine].magic, 4) || buf[4] || buf[5] || buf[6]) return false;
-   const int version = buf[7];
-   if (version < 1 || version > (MT_FX(s->machine) ? 7 : 6)) return false;
+   const int version = buf[7], flags = version == 8 && got == STATE_V8 ? buf[STATE_V6] : 0;
+   if (version < 1 || version > 8 || (version == 7 && !MT_FX(s->machine)) || flags & ~3 || (flags & 2 && !MT_FX(s->machine))) return false;
    const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : NPARAM;
-   if (got != (uint64_t)(version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : STATE_V6)) return false;
+   if (got != (uint64_t)(version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : version < 8 ? STATE_V6 : STATE_V8)) return false;
    double v[NPARAM];
    for (int i = 0; i < NPARAM; ++i) {
       if (i >= count) { v[i] = def_of(s->machine, i); continue; }
@@ -1434,9 +1441,10 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       s->gui_w = version >= 6 ? buf[STATE_V6 - 2] | (uint32_t)buf[STATE_V6 - 1] << 8 : 0;
       s->gui_h = 0;
       if (s->gui_w) gui_fit(s->gui_w, &s->gui_w, &s->gui_h);
+      s->keys_off = flags & 1;
    }
    for (int i = 0; i < NPARAM; ++i) set_value(s, i, v[i]);
-   atomic_store_explicit(&s->start_note, start_of(s->machine, version), memory_order_relaxed);
+   atomic_store_explicit(&s->start_note, start_of(s->machine, version == 8 ? (flags & 2 ? 7 : 6) : version), memory_order_relaxed);
    atomic_store_explicit(&s->ui.trig, trig, memory_order_relaxed);
    atomic_store_explicit(&s->ui.length, (int8_t)length, memory_order_relaxed);
    atomic_store_explicit(&s->ui.speed, (int8_t)speed, memory_order_relaxed);
@@ -1592,6 +1600,11 @@ void mt_ui_resized(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;
    host_undo(s);   /* a host asked for its undo makes no undo step of mark_dirty */
    mark_dirty(s);
+}
+bool mt_ui_keys_off(const clap_plugin_t *p) { return ((const Plugin *)p->plugin_data)->keys_off; }
+void mt_ui_keep_keys(const clap_plugin_t *p, bool on) {
+   ((Plugin *)p->plugin_data)->keys_off = !on;
+   mt_ui_resized(p);   /* the host saves it as it saves the size */
 }
 /* A drag or a scroll: its edits are one undo step. */
 void mt_ui_change_begin(const clap_plugin_t *p) {

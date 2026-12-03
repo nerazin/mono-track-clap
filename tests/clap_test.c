@@ -1205,6 +1205,53 @@ int main(int argc, char **argv) {
                CHECK(got == w[i].out, "width %d: %d", i, got);
             }
          }
+         /* KEYBOARD CAPTURE kept off by DEFAULT: version 8, one byte more, never in a preset, which leaves it alone; bit 1 is version 7's
+            note 0, an effect's only; anything else is no state */
+         {
+            const clap_plugin_state_context_t *cq = q->get_extension(q, CLAP_EXT_STATE_CONTEXT);
+            Buffer (^state)(const Buffer *, int, int, int) = ^Buffer(const Buffer *from, int version, int flags, int size) {
+               Buffer x = *from;
+               x.pos = 0; x.data[7] = (uint8_t)version; x.size = (uint64_t)size;
+               if (size > STATE_SIZE) x.data[STATE_SIZE] = (uint8_t)flags;
+               return x;
+            };
+            Buffer (^saved)(const clap_plugin_t *, uint32_t) = ^Buffer(const clap_plugin_t *x, uint32_t context) {
+               Buffer o = {{0}, 0, 0};
+               clap_ostream_t oo = {&o, buf_write};
+               CHECK(((const clap_plugin_state_context_t *)x->get_extension(x, CLAP_EXT_STATE_CONTEXT))->save(x, &oo, context), "save");
+               return o;
+            };
+            bool (^loads)(const clap_plugin_t *, Buffer, uint32_t) = ^bool(const clap_plugin_t *x, Buffer in, uint32_t context) {
+               clap_istream_t ii = {&in, buf_read};
+               return ((const clap_plugin_state_context_t *)x->get_extension(x, CLAP_EXT_STATE_CONTEXT))->load(x, &ii, context);
+            };
+            const uint32_t PROJECT = CLAP_STATE_CONTEXT_FOR_PROJECT, PRESET = CLAP_STATE_CONTEXT_FOR_PRESET;
+            CHECK(cq && c.data[7] == 6 && c.size == STATE_SIZE, "a version 6 state to start from");
+            CHECK(loads(q, state(&c, 8, 1, STATE_SIZE + 1), PROJECT), "load version 8");
+            Buffer o = saved(q, PROJECT);
+            CHECK(o.size == STATE_SIZE + 1 && o.data[7] == 8 && o.data[STATE_SIZE] == 1 && !memcmp(o.data + 8, c.data + 8, STATE_SIZE - 8), "saved: %d bytes, version %d", (int)o.size, o.data[7]);
+            o = saved(q, PRESET);
+            CHECK(o.size == STATE_SIZE && o.data[7] == 6, "a preset with it: %d bytes, version %d", (int)o.size, o.data[7]);
+            CHECK(loads(q, state(&c, 6, 0, STATE_SIZE), PRESET) && saved(q, PROJECT).data[7] == 8, "a preset's load forgot it");
+            CHECK(loads(q, state(&c, 6, 0, STATE_SIZE), PROJECT) && (o = saved(q, PROJECT)).size == STATE_SIZE && o.data[7] == 6, "a project's load kept it");
+            CHECK(loads(q, state(&c, 8, 0, STATE_SIZE + 1), PROJECT) && saved(q, PROJECT).data[7] == 6, "version 8 with no bit");
+            static const struct { int version, flags, size; } no[] = {{8, 1, STATE_SIZE}, {8, 1, STATE_SIZE + 2}, {8, 4, STATE_SIZE + 1}, {8, 0x81, STATE_SIZE + 1},
+                                                                         {8, 3, STATE_SIZE + 1}, {6, 1, STATE_SIZE + 1}, {7, 0, STATE_SIZE}, {9, 1, STATE_SIZE + 1}};
+            for (int i = 0; i < (int)(sizeof no / sizeof *no); ++i)
+               CHECK(!loads(q, state(&c, no[i].version, no[i].flags, no[i].size), PROJECT), "refused %d: version %d, bits %d, %d bytes", i, no[i].version, no[i].flags, no[i].size);
+            /* an effect: bit 1 is its note 0, as version 7 */
+            const clap_plugin_t *fx = create(FX0 + 1);
+            Buffer e = saved(fx, PROJECT);
+            CHECK(e.size == STATE_SIZE && e.data[7] == 7, "a new effect saves version %d", e.data[7]);
+            for (int bits = 1; bits <= 3; bits += 2) {
+               CHECK(loads(fx, state(&e, 8, bits, STATE_SIZE + 1), PROJECT), "effect, bits %d", bits);
+               o = saved(fx, PROJECT);
+               CHECK(o.size == STATE_SIZE + 1 && o.data[7] == 8 && o.data[STATE_SIZE] == bits, "effect, bits %d saved %d", bits, o.data[STATE_SIZE]);
+               o = saved(fx, PRESET);
+               CHECK(o.size == STATE_SIZE && o.data[7] == (bits & 2 ? 7 : 6), "effect, bits %d: a preset of version %d", bits, o.data[7]);
+            }
+            fx->destroy(fx);
+         }
       }
       q->destroy(q);
       p->destroy(p);

@@ -35,9 +35,9 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_17_5
+#define MTEditorView MonoTrackEditorView_0_17_7
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
 enum { S_VEL = 5, S_KEY = 6 };
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
@@ -352,7 +352,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
    _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = _list = -1;
-   _keys = YES;   /* on in every new editor, never saved */
+   _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
                                                         owner:self userInfo:nil]];
@@ -378,6 +378,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_SLIDER id:P_BEND section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"BEND"]; ry += rowH;
    [self add:C_SLIDER id:P_MTUNE section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"MAST TUN"]; ry += rowH;
    [self add:C_SWITCH id:P_POLY section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"POLY"]; ry += rowH;
+   [self add:C_KEEP id:0 section:0 rect:NSMakeRect(rx + rw - 52, ry + 17, 52, 24) label:"DEFAULT"];   /* first: a click there is its own */
    [self add:C_KEYS id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"KEYBOARD CAPTURE"];
 
    for (int i = 0; i < 16; ++i) {
@@ -535,6 +536,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_TAB: [self drawTab:c]; break;
       case C_SLIDER: [self drawSlider:c]; break;
       case C_SWITCH: case C_KEYS: [self drawSwitch:c]; break;
+      case C_KEEP: [self drawKeep:c]; break;
       case C_PAD: [self drawPad:c]; break;
       case C_CLEAR: [self drawClear:c]; break;
       case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: [self drawCopyButton:c index:i]; break;
@@ -915,7 +917,7 @@ static const CGFloat kListRow = 18;
 - (BOOL)switchOn:(const Ctl *)c { return c->kind == C_KEYS ? _keys : [self base:c->id] >= 0.5; }
 - (void)drawSwitch:(const Ctl *)c {
    const BOOL on = [self switchOn:c], inRow = c->section == 1;
-   const NSRect box = inRow ? c->r : NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width, 24);
+   const NSRect box = inRow ? c->r : NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
    if (!inRow) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    const BOOL lit = c->kind == C_KEYS ? [self keysReach] : on;
    if (lit) fillRound(box, 5, C(VALUE, 1));
@@ -923,6 +925,13 @@ static const CGFloat kListRow = 18;
    const char *t = inRow ? c->label : on ? "ON" : "OFF";
    drawText(t, NSMakeRect(box.origin.x, box.origin.y + (box.size.height - 15) / 2, box.size.width, 15), 11, NSFontWeightSemibold,
             lit ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+}
+/* DEFAULT is lit while KEYBOARD CAPTURE is not as this instance's editor opens: a click makes it so, in the instance's state. */
+- (BOOL)keepable { return _keys != !mt_ui_keys_off(_p); }
+- (void)drawKeep:(const Ctl *)c {
+   const BOOL can = [self keepable];
+   strokeRound(c->r, 5, 1, can ? C(MUTED, 0.8) : C(LINE, 1));
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 14), 9, NSFontWeightSemibold, can ? C(TEXT, 0.85) : C(MUTED, 0.55), NSTextAlignmentCenter);
 }
 /* The window has the keys: Esc is the editor's, and with KEYBOARD CAPTURE its other keys are. */
 - (BOOL)focused { return self.window.isKeyWindow; }
@@ -1350,6 +1359,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    }
    case C_SWITCH: return mix(h, [self switchOn:c]);
    case C_KEYS: return mix(mix(h, _keys), [self keysReach]);
+   case C_KEEP: return mix(h, [self keepable]);
    case C_SETUP: return mix(h, _setup == c->id);
    case C_CLEAR: return mix(mix(h, [self canClear]), [self keysReach]);
    case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: {
@@ -1882,6 +1892,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       mt_ui_change_begin(_p);
       break;
    case C_KEYS: [self setKeys:!_keys]; break;
+   case C_KEEP: if ([self keepable]) mt_ui_keep_keys(_p, _keys); break;
    case C_REC: [self rec:YES by:1]; break;
    case C_ERASE: [self erase:YES by:1]; break;   /* until mouseUp */
    case C_SIZE: [self openSizes:c]; return;   /* the editor may be gone */
