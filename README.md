@@ -91,7 +91,8 @@ build came from, such as `Mono Track 0.8.0 (ff94ab5)`. A `+` after the commit ma
 uncommitted changes.
 
 While its window has the focus, the editor has a thin light frame, and Esc is the editor's. The letters on the trigs and on REC, ERASE and
-CLR LOCKS, and KEYBOARD CAPTURE's ON, are bright only while a key would really reach the editor. With capture on and the focus elsewhere, ON is an outline.
+CLR LOCKS, and KEYBOARD CAPTURE's ON, are bright only while a key would really reach the editor. With capture on and the focus elsewhere, ON is filled grey, still plainly on.
+A button's name above it (POLY, KEYBOARD CAPTURE, VEL, KEY, HPF, LPF) is only its name: a click on it does nothing, only one on the box presses it.
 
 The window resizes from 0.5x to 2x, keeping its shape, by any edge or corner: an edge follows the pointer,
 a corner goes as near to it as the shape allows, and the edges that are not dragged stay where they are. With ⌥ it grows and

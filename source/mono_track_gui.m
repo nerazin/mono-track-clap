@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_17_7
+#define MTEditorView MonoTrackEditorView_0_17_8
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -553,7 +553,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 /* VEL and KEY: a button that opens its setup window, lit while it is open. */
 - (void)drawSetupButton:(const Ctl *)c {
    const BOOL open = _setup == c->id;
-   const NSRect box = NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width, 24);
+   const NSRect box = [self boxOf:c];
    drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    if (open) fillRound(box, 5, C(VALUE, 1));
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
@@ -915,16 +915,24 @@ static const CGFloat kListRow = 18;
 - (void)controlTextDidEndEditing:(NSNotification *)n { (void)n; [self closeField:2]; }
 
 - (BOOL)switchOn:(const Ctl *)c { return c->kind == C_KEYS ? _keys : [self base:c->id] >= 0.5; }
+/* What a click on a control presses. A button drawn under its name is its box alone: the name is never part of it (the user,
+ * 2026-12-03, for every button to come too). The drawing takes its box from here as well. */
+- (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_KEYS || (c->kind == C_SWITCH && c->section != 1); }
+- (NSRect)boxOf:(const Ctl *)c {
+   if (![self titled:c]) return c->r;
+   return NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
+}
 - (void)drawSwitch:(const Ctl *)c {
-   const BOOL on = [self switchOn:c], inRow = c->section == 1;
-   const NSRect box = inRow ? c->r : NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
+   const BOOL on = [self switchOn:c], inRow = ![self titled:c];
+   const NSRect box = [self boxOf:c];
    if (!inRow) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
-   const BOOL lit = c->kind == C_KEYS ? [self keysReach] : on;
+   const BOOL lit = c->kind == C_KEYS ? [self keysReach] : on, waits = on && !lit;   /* KEYBOARD CAPTURE on while the keys go elsewhere: still plainly on */
    if (lit) fillRound(box, 5, C(VALUE, 1));
+   else if (waits) { fillRound(box, 5, C(VALUE, 0.35)); strokeRound(box, 5, 1, C(VALUE, 0.7)); }
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
    const char *t = inRow ? c->label : on ? "ON" : "OFF";
    drawText(t, NSMakeRect(box.origin.x, box.origin.y + (box.size.height - 15) / 2, box.size.width, 15), 11, NSFontWeightSemibold,
-            lit ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+            lit ? C(DARK, 1) : waits ? C(VALUE, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
 }
 /* DEFAULT is lit while KEYBOARD CAPTURE is not as this instance's editor opens: a click makes it so, in the instance's state. */
 - (BOOL)keepable { return _keys != !mt_ui_keys_off(_p); }
@@ -1714,7 +1722,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (_c[i].kind == C_PAD) {
          const NSPoint o = NSMakePoint(NSMidX(_c[i].r), _c[i].r.origin.y + 49);
          if (pt.x >= _c[i].r.origin.x && pt.x < NSMaxX(_c[i].r) && pt.y >= _c[i].r.origin.y && hypot(pt.x - o.x, fmax(0, pt.y - o.y)) <= 24) return i;
-      } else if (NSPointInRect(pt, _c[i].r)) return i;
+      } else if (NSPointInRect(pt, [self boxOf:&_c[i]])) return i;
    }
    return -1;
 }

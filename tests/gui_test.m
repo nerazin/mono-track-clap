@@ -1971,6 +1971,52 @@ int main(int argc, char **argv) {
    const uint64_t trigs0 = trigs();
    tap(18);
    CHECK((trigs() ^ trigs0) == 1, "a key in a new editor");
+   {   /* a button's name presses nothing, now and for buttons to come: every name drawn as a title is clicked, and nothing changes */
+      typedef struct { NSRect r; char t[32]; } Title;
+      static Title titles[64];
+      static int nt;
+      Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+      void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+      IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+         NSFont *font = a[NSFontAttributeName];
+         const double weight = [[font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait] doubleValue];
+         if (nt < 64 && font.pointSize == 10 && fabs(weight - NSFontWeightMedium) < 0.01) {
+            titles[nt].r = at;
+            snprintf(titles[nt++].t, sizeof titles[0].t, "%s", t.UTF8String);
+         }
+         real(t, @selector(drawInRect:withAttributes:), at, a);
+      }));
+      BOOL (^same)(const Buf *, BOOL, int) = ^BOOL(const Buf *b, BOOL keys, int setup) {
+         const Buf now = save();
+         return now.n == b->n && !memcmp(now.d, b->d, now.n) && [[V valueForKey:@"_keys"] boolValue] == keys && [[V valueForKey:@"_setup"] intValue] == setup;
+      };
+      int probed = 0;
+      for (int w = -1; w < 2; ++w) {   /* the editor, then each setup window */
+         if (w >= 0) click(1224 + 64, 12 + 53 * (1 + w) + 29);
+         nt = 0;
+         rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H));
+         const int n = nt;
+         Title seen[64];
+         memcpy(seen, titles, sizeof seen);
+         const NSRect window = NSMakeRect(1214 - (w ? 254 : 178), 12, w ? 254 : 178, 254);
+         for (int i = 0; i < n; ++i) {
+            const NSRect at = seen[i].r;
+            if (w >= 0 && !NSContainsRect(window, at)) continue;   /* a click outside a setup window closes it */
+            const double tw = [[NSString stringWithUTF8String:seen[i].t] sizeWithAttributes:@{NSFontAttributeName: [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightMedium]}].width;
+            const Buf before = save();
+            const BOOL keys = [[V valueForKey:@"_keys"] boolValue];
+            const int setup = [[V valueForKey:@"_setup"] intValue];
+            for (int x = 0; x < 3; ++x) {   /* its start, middle and end */
+               click(at.origin.x + 1 + (tw - 2) * x / 2, NSMidY(at) - 1);
+               CHECK(same(&before, keys, setup), "a click on the name '%s' pressed something", seen[i].t);
+            }
+            ++probed;
+         }
+         if (w >= 0) click(1224 + 64, 12 + 53 * (1 + w) + 29);
+      }
+      method_setImplementation(m, was);
+      CHECK(probed >= 12, "only %d names", probed);
+   }
    {   /* DEFAULT beside it: dim while capture is as this instance's editor opens; lit when not, and a click keeps that in the instance */
       const NSRect keep = NSMakeRect(1224 + 128 - 52, 12 + 53 * 6 + 17, 52, 24);
       const CGFloat kcx = 1224 + 38, y = NSMidY(keep);
@@ -5415,7 +5461,7 @@ int main(int argc, char **argv) {
             CHECK((lit > 80) == key, "key %d, capture %d: edge %d is %d", key, on, e, lit);
          }
          pixel(NSMidX(capture) - 40, NSMidY(capture), c);
-         CHECK((c[0] > 150) == (key && on), "key %d, capture %d: ON is %d", key, on, c[0]);
+         CHECK((c[0] > 150) == (key && on) && (on || c[0] < 40) && (!on || c[0] > 60), "key %d, capture %d: ON is %d", key, on, c[0]);   /* on, it is never as dark as off */
          const int letter = brightIn(NSMakeRect(padx(0) - 8, PADY - 8, 16, 16));
          CHECK((letter > 10) == (key && on), "key %d, capture %d: the trig's letter %d", key, on, letter);
          for (int b = 0; b < 2; ++b) {   /* A's and D's: no brighter than the buttons' names, but brighter than without */
@@ -5453,7 +5499,7 @@ int main(int argc, char **argv) {
       pump();
       CHECK(edge(edges[0]) > 80, "the frame: %d", edge(edges[0]));
       pixel(NSMidX(capture) - 40, NSMidY(capture), c);
-      CHECK(c[0] < 80, "ON with the keys elsewhere: %d", c[0]);
+      CHECK(c[0] > 60 && c[0] < 150, "ON with the keys elsewhere: %d", c[0]);
       keyed = NO;
       P->stop_processing(P);
       P->deactivate(P);
