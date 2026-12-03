@@ -35,8 +35,9 @@ The bundle `Mono Track.clap` holds:
 | Mono Track FX PHASER | PHASER |
 | Mono Track FX FLANGER | FLANGER |
 
-Each is monophonic, as a Monomachine track is, until POLY is on. Each has an
-editor window with a pattern of up to 64 steps, with trigs and parameter locks.
+Each is monophonic, as a Monomachine track is, until POLY is on. Each has 128
+patterns, A01 to H16, of up to 64 steps with trigs and parameter locks, and an
+editor window that shows the one playing.
 
 ## The FX machines
 
@@ -283,6 +284,28 @@ section titles and LFO tabs count the locks they hold.
 the machine and AMP envelope, the filter envelope, and the LFOs. With SYN off, a
 note only sets the pitch.
 
+## Patterns
+
+Each instance has 128 patterns, A01 to H16, as the unit's eight banks of sixteen. A pattern holds its trigs, its locks, LEN
+and SPEED. The kit, every knob, is the instance's own and stays as it is when the pattern changes. The editor shows and edits the
+pattern playing. It has no pattern buttons yet: **PATTERN** is set from the host, in its device panel, on the TRACK remote-control
+page, by automation or by a modulator. **PATTERN AT ONCE** says when a new one starts:
+
+- **Off** (the default), as on the unit: while the host plays, the change waits until the pattern playing has played to its end.
+  The new one then starts on its step 1, with its own length and speed. The unit's step counter passes the end one MIDI clock
+  (a 96th note) before the next bar's first step, so the change must come before that. Automation set on the bar line where the
+  old pattern ends comes one time round too late; set it anywhere in the pattern before. Asking for the playing pattern again
+  takes a waiting change back.
+- **On**: the pattern changes now. It is placed where it would be had it played from the start of the song, as after a jump of the
+  host's playhead. In a step's first MIDI clock that step plays from the new pattern; later in the step, the next step does.
+  Automation on a bar line works as drawn.
+- Stopped, at a start and after a jump, the pattern changes at once either way. A change on the first sample a start plays, which
+  is how hosts send automation at a start, is in before the first step.
+
+A project holds every pattern that has something in it: a trig, a lock, a length other than 16 or a speed other than 1X. Until a
+pattern other than A01 has something, or PATTERN or PATTERN AT ONCE is moved, it is saved as older versions save it; after that it
+does not load in versions before 0.19.0. Older projects load into A01.
+
 ## Signal flow
 
 The order is the kernel's, per 16-sample block:
@@ -316,7 +339,7 @@ the track's own settings. All knobs can be automated and modulated.
 | **FILT** | BASE WDTH HPQ LPQ ATK DEC BOFS WOFS |
 | **EFX** | EQF EQG SRR DTIM DSND DFB DBAS DWID |
 | **LFO1, LFO2, LFO3** | PAGE DEST TRIG WAVE MULT SPD INTL DPTH |
-| **TRACK** | LEVEL, LP KEY, HP KEY, BEND, MASTER TUNE, POLY |
+| **TRACK** | LEVEL, LP KEY, HP KEY, BEND, MASTER TUNE, POLY, PATTERN, PATTERN AT ONCE |
 
 SYN by machine:
 
@@ -634,6 +657,10 @@ the module ASSIGN, but on no remote-control page.
 - **Where a pattern starts.** The unit starts a pattern at step 1 when PLAY is
   pressed. Here the step follows the host's song position, counted from the
   start of the song.
+- **Patterns** hold the sequence only. On the unit each pattern names a kit, loaded when it starts; here the kit stays. There is no
+  chaining and no song mode, and no program change in or out. PATTERN AT ONCE is the plug-in's own. On the unit a LEN set while a
+  change waits becomes the next pattern's length too (the length setter writes the end the next pattern takes); here each
+  pattern keeps its own.
 - **Removing a trig keeps its locks** (the step turns green), where the unit
   clears them. Use CLR LOCKS. A hold on an empty step does not add a trig.
 - **Page copy** copies no pitches, swing or slide, since there are none. The unit lets an empty page be copied,
@@ -666,6 +693,7 @@ the module ASSIGN, but on no remote-control page.
 | Locks applied to the words and LFOs | the same | 54,050 locks over 100,000 frames | 0 differ |
 | Live recording: the step a turn goes to, the steps a held knob and ERASE reach, and what they leave in the pattern, with length and speed changing at random | the main OS's clock routine, lock recorder and eraser, the same way, with the plug-in's own code | 1.2 M clocks, 300,166 turns, 130,273 steps with a knob held, 130,168 erased | 0 differ |
 | The playhead with length and speed changing at random (which step runs at each clock, and the counter's state) | the main OS's clock routine, the same way | 1.6 M clocks, 345,104 steps, 64,254 changes | 0 differ |
+| Pattern changes: which step runs at each clock, the counter's state, the pattern playing and the next, with patterns of random lengths and speeds selected at random clocks, the playing one's length and speed changing too | the main OS's clock routine and pattern select, the same way | 1.2 M clocks, 259,588 steps, 24,050 selects, 8,888 changes | 0 differ |
 | Which page a longer length fills, and from where | the main OS's length setter | 160,000 lengths, 29,821 fills | 0 differ |
 | The page fill: trigs ORed in, locks copied | the main OS's page copy | 3,200 copies | 0 differ |
 | CPY and PST of a page (the plug-in's own code) | the main OS's TRACK PAGE COPY and its paste, on random patterns | 20,000 patterns, 40,000 copies, 80,104 pastes, 48,361 of them reaching past the length | 0 differ |
@@ -689,6 +717,9 @@ the module ASSIGN, but on no remote-control page.
 - The plug-in's own page fill (the editor's LEN and page buttons) is checked by
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
+- The patterns were tried in Bitwig by moving PATTERN: stopped, while playing with PATTERN AT ONCE off and on, and with a stop and
+  a jump while a change waited, the editor following each time. Editing a second pattern, a project saved with several, and
+  PATTERN's automation and modulation there were not tried.
 - The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
@@ -703,6 +734,9 @@ the module ASSIGN, but on no remote-control page.
   the unit does, so the harnesses wrote the plug-in's EXT words there; the EXT
   arithmetic is checked, the offset is not.
 - POLY on an effect was not run against the firmware, as for the instruments.
+- The pattern select was run as the TRIG keys call it, while the unit plays: from step 1, to the pattern's end. Its other callers
+  (MIDI program change, song position, chains) were not run. What the plug-in does stopped, at once, at a start, a jump or a
+  stop is its own, checked by `clap_test`.
 
 ## Build
 
@@ -734,7 +768,9 @@ sleeps and no check depends on how busy the machine is. `gui_test "build/Mono Tr
 
 `test_core` needs no firmware. `clap_test` loads the bundle and checks its
 pages, parameters, state (including states saved by 0.1.0, 0.2.0 and 0.4, which load as 16 steps at 1X, and
-0.5, which load KIT ASSIGN as a cleared kit, and by 0.6 to 0.8.3, which hold no window size), each section's effect on the sound, velocity and key through KIT ASSIGN, POLY, the MIDI TRIG switches, trigs and locks.
+0.5, which load KIT ASSIGN as a cleared kit, and by 0.6 to 0.8.3, which hold no window size), each section's effect on the sound, velocity and key through KIT ASSIGN, POLY, the MIDI TRIG switches, trigs and locks,
+and the patterns: PATTERN's texts, the states that hold them and the bad ones refused, a change at the end, taken back, at once, by
+modulation, at a start, a jump and a stop, and the next pattern's length and speed.
 It also checks that every value's text, typed back, reads the same: on all fifteen
 machines, every parameter at 2,033 values, DEST under every PAGE; each machine's state
 round trip; and the effects: their ports, defaults and latency, that each passes its input
@@ -743,7 +779,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
+opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

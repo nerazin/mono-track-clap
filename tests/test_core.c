@@ -1151,10 +1151,10 @@ int main(void) {
     * clocking keeps the playhead where mt_seq_at places it after a jump, and each step runs on its first clock */
    for (int len = 2; len <= MT_STEPS; ++len)
       for (int sp = 0; sp < 4; ++sp) {
-         MtSeq q, r;
+         MtSeq q = {0}, r = {0};   /* one pattern: 0 playing, and next */
          mt_seq_at(&q, -500, len, sp);
          for (int64_t c = -500; c < 2500 && !bad; ++c) {
-            const int n = mt_clocks[sp], into = (int)(((c % n) + n) % n), run = mt_seq_clock(&q, len, sp);
+            const int n = mt_clocks[sp], into = (int)(((c % n) + n) % n), run = mt_seq_clock(&q, sp, len, sp);
             const int64_t steps = (c - into) / n;
             mt_seq_at(&r, c + 1, len, sp);
             if (memcmp(&q, &r, sizeof q) || run != (into ? -1 : (int)(((steps % len) + len) % len))) {

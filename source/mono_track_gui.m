@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_18_0
+#define MTEditorView MonoTrackEditorView_0_19_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -419,7 +419,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 
 - (unsigned)held { return _heldMouse | _heldKey | _heldLatch; }
 - (int)stepOf:(int)pad { return UI_PAGE * _page + pad; }
-- (int)length { return atomic_load_explicit(&_ui->length, memory_order_relaxed); }
+/* The pattern shown: the one playing. Each edit takes it once, as the playing one may change meanwhile. */
+- (MtPattern *)pat { return &_ui->pat[atomic_load_explicit(&_ui->cur, memory_order_relaxed)]; }
+- (int)length { return atomic_load_explicit(&[self pat]->length, memory_order_relaxed); }
 - (int)lastPage { return ([self length] - 1) / UI_PAGE; }
 - (int)playing { return atomic_load_explicit(&_ui->step, memory_order_relaxed); }
 - (int)paramOf:(const Ctl *)c { return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id; }
@@ -428,7 +430,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (NSRect)setupRect:(int)w { const CGFloat width = w ? 254 : 178; return NSMakeRect(1214 - width, 12, width, 254); }   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
 - (BOOL)visible:(const Ctl *)c { return c->section < S_VEL || c->section - S_VEL == _setup; }
-- (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&_ui->lock[step][ident], memory_order_relaxed); }
+- (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&[self pat]->lock[step][ident], memory_order_relaxed); }
 /* The first held step's lock on this parameter, or -1. */
 - (int)heldLock:(int)ident {
    const unsigned h = [self held];
@@ -882,10 +884,11 @@ static const CGFloat kListRow = 18;
    _field = nil;   /* first: giving up the focus below ends the editing, which calls back here */
    if (ok && _fieldSteps) {
       const int8_t x = (int8_t)lrint([self clampTo:_fieldId value:v]);
+      MtPattern *q = [self pat];
       for (int t = 0; t < UI_STEPS; ++t)
          if (_fieldSteps >> t & 1) {
-            atomic_store_explicit(&_ui->lock[t][_fieldId], x, memory_order_relaxed);
-            if (cycle && mult != [self multOf:_fieldId step:t]) atomic_store_explicit(&_ui->lock[t][_fieldId - 1], (int8_t)mult, memory_order_relaxed);
+            atomic_store_explicit(&q->lock[t][_fieldId], x, memory_order_relaxed);
+            if (cycle && mult != [self multOf:_fieldId step:t]) atomic_store_explicit(&q->lock[t][_fieldId - 1], (int8_t)mult, memory_order_relaxed);
          }
       [self changed:"Lock" param:_fieldId];
    } else if (ok && [self turns:_fieldId]) {
@@ -969,7 +972,7 @@ static const CGFloat kListRow = 18;
    return (_heldLatch >> step & 1) || ((_heldKey >> step & 1) && CACurrentMediaTime() - _downAt[step] >= kTapSeconds);
 }
 - (BOOL)stepHasContent:(int)step {
-   return (atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> step & 1) || [self stepPages:step];
+   return (atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> step & 1) || [self stepPages:step];
 }
 /* The same for a page, above the page buttons: shown while it is selected. */
 - (BOOL)copyButtonShown:(const Ctl *)c { return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : _pageSel; }
@@ -992,15 +995,17 @@ static const CGFloat kListRow = 18;
             lit ? C(DARK, 1) : on ? C(TEXT, 1) : C(MUTED, 0.4), NSTextAlignmentCenter);
 }
 - (void)copyStep:(int)step {
+   const MtPattern *q = [self pat];
    _ui->clip_full = 1;
-   _ui->clip_trig = atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> step & 1;
-   for (int id = 0; id < UI_LOCKS; ++id) _ui->clip_lock[id] = (int8_t)[self lockAt:step id:id];
+   _ui->clip_trig = atomic_load_explicit(&q->trig, memory_order_relaxed) >> step & 1;
+   for (int id = 0; id < UI_LOCKS; ++id) _ui->clip_lock[id] = atomic_load_explicit(&q->lock[step][id], memory_order_relaxed);
 }
 /* Replaces the step: its trig and every lock. */
 - (void)pasteStep:(int)step {
-   for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&_ui->lock[step][id], _ui->clip_lock[id], memory_order_relaxed);
-   if (_ui->clip_trig) atomic_fetch_or_explicit(&_ui->trig, 1ull << step, memory_order_relaxed);
-   else atomic_fetch_and_explicit(&_ui->trig, ~(1ull << step), memory_order_relaxed);
+   MtPattern *q = [self pat];
+   for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&q->lock[step][id], _ui->clip_lock[id], memory_order_relaxed);
+   if (_ui->clip_trig) atomic_fetch_or_explicit(&q->trig, 1ull << step, memory_order_relaxed);
+   else atomic_fetch_and_explicit(&q->trig, ~(1ull << step), memory_order_relaxed);
    mt_ui_pattern_changed(_p, "Paste Step");
 }
 
@@ -1012,7 +1017,7 @@ static const CGFloat kListRow = 18;
 - (int)pulseLevel { return (int)lround([self pulse] * 8); }
 - (void)drawPad:(const Ctl *)c {
    const int step = [self stepOf:c->id];
-   const BOOL trig = atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> step & 1;
+   const BOOL trig = atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> step & 1;
    const unsigned pages = [self stepPages:step];
    const BOOL held = [self held] >> c->id & 1, latched = _heldLatch >> c->id & 1;
    const BOOL playing = [self playing] == step;
@@ -1061,7 +1066,7 @@ static const CGFloat kListRow = 18;
       return;
    }
    if (c->kind == C_LEN) snprintf(t, sizeof t, "LEN %d", [self length]);
-   else snprintf(t, sizeof t, "%s", kSpeed[atomic_load_explicit(&_ui->speed, memory_order_relaxed) & 3]);
+   else snprintf(t, sizeof t, "%s", kSpeed[atomic_load_explicit(&[self pat]->speed, memory_order_relaxed) & 3]);
    strokeRound(c->r, 5, 1, C(MUTED, 0.8));
    drawText(t, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 15), 11, NSFontWeightSemibold, C(TEXT, 0.85), NSTextAlignmentCenter);
 }
@@ -1378,7 +1383,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_ERASE: return mix(mix(mix(h, [self armed]), atomic_load_explicit(&_ui->erase, memory_order_relaxed)), [self keysReach]);
    case C_SIZE: return mix(mix(h, [self sizeIsDefault]), percent(self.frame.size.width));
    case C_LEN: return mix(h, [self length]);
-   case C_SPEED: return mix(h, atomic_load_explicit(&_ui->speed, memory_order_relaxed));
+   case C_SPEED: return mix(h, atomic_load_explicit(&[self pat]->speed, memory_order_relaxed));
    case C_PAGE: {
       const int play = [self playing];
       return mix(mix(mix(mix(h, c->id == _page), _pageSel), c->id <= [self lastPage]), play >= 0 && play / UI_PAGE == c->id ? play : -1);
@@ -1386,7 +1391,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    default: {
       const int t = [self stepOf:c->id];
       const unsigned pages = [self stepPages:t];
-      h = mix(mix(mix(h, t), atomic_load_explicit(&_ui->trig, memory_order_relaxed) >> t & 1), pages);
+      h = mix(mix(mix(h, t), atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> t & 1), pages);
       h = mix(mix(h, [self held] >> c->id & 1), _heldLatch >> c->id & 1);
       h = mix(mix(mix(h, [self playing] == t), [self keysReach]), t >= [self length]);
       return mix(mix(h, pages ? [self pulseLevel] : 0), [self noteLevel:t]);
@@ -1602,11 +1607,12 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _dragHeld = [self held];
    _edited |= _dragHeld;   /* a key let go now is no tap */
    _ui->pin_steps = 0;
+   _ui->pin_pat = atomic_load_explicit(&_ui->cur, memory_order_relaxed);
    for (int s = 0; s < UI_PAGE; ++s)
       if (_dragHeld >> s & 1) _ui->pin_steps |= 1ull << [self stepOf:s];
    for (int k = 0; k < 2; ++k) {
       _ui->pin_kit[k] = (int)lrint([self shown:P_LFO + 8 * l + k]);
-      for (int t = 0; t < UI_STEPS; ++t) _ui->pin_lock[t][k] = (int8_t)[self lockAt:t id:P_LFO + 8 * l + k];
+      for (int t = 0; t < UI_STEPS; ++t) _ui->pin_lock[t][k] = atomic_load_explicit(&_ui->pat[_ui->pin_pat].lock[t][P_LFO + 8 * l + k], memory_order_relaxed);
    }
    if (!loose) mt_ui_change_begin(_p);   /* ended by letGoPin; a loose one may hang for long, and the host's undo must not */
    [self.window invalidateCursorRectsForView:self];
@@ -1622,7 +1628,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const int ident = P_LFO + 8 * _pin + k, v = k ? dest : page;
       if (!_ui->pin_steps) mt_ui_try(_p, ident, page < 0 ? _ui->pin_kit[k] : v);
       for (int t = 0; t < UI_STEPS; ++t)
-         if (_ui->pin_steps >> t & 1) atomic_store_explicit(&_ui->lock[t][ident], (int8_t)(page < 0 ? _ui->pin_lock[t][k] : v), memory_order_relaxed);
+         if (_ui->pin_steps >> t & 1) atomic_store_explicit(&_ui->pat[_ui->pin_pat].lock[t][ident], (int8_t)(page < 0 ? _ui->pin_lock[t][k] : v), memory_order_relaxed);
    }
 }
 - (void)movePin:(NSPoint)pt {
@@ -1741,8 +1747,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 /* x: the lock, or -1 to unlock. */
 - (void)lock:(int)ident steps:(uint64_t)steps value:(int)x {
+   MtPattern *q = [self pat];
    for (int t = 0; t < UI_STEPS; ++t)
-      if (steps >> t & 1) atomic_store_explicit(&_ui->lock[t][ident], (int8_t)x, memory_order_relaxed);
+      if (steps >> t & 1) atomic_store_explicit(&q->lock[t][ident], (int8_t)x, memory_order_relaxed);
    [self changed:x < 0 ? "Unlock" : "Lock" param:ident];
 }
 - (void)writeLock:(int)ident value:(double)v {
@@ -1777,7 +1784,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    mt_ui_rec_turn(_p, ident, x);
 }
 - (void)toggleTrig:(int)step {
-   atomic_fetch_xor_explicit(&_ui->trig, 1ull << [self stepOf:step], memory_order_relaxed);
+   atomic_fetch_xor_explicit(&[self pat]->trig, 1ull << [self stepOf:step], memory_order_relaxed);
    mt_ui_pattern_changed(_p, "Trig");
 }
 - (void)padDown:(int)step { _downAt[step] = CACurrentMediaTime(); _edited &= ~(1u << step); }
@@ -1811,9 +1818,10 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const unsigned h = [self held];
    _edited |= h;
    if (![self canClear]) return;
+   MtPattern *q = [self pat];
    for (int t = 0; t < UI_PAGE; ++t)
       if (h >> t & 1)
-         for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&_ui->lock[[self stepOf:t]][id], -1, memory_order_relaxed);
+         for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&q->lock[[self stepOf:t]][id], -1, memory_order_relaxed);
    mt_ui_pattern_changed(_p, "Clear Locks");
 }
 - (void)setKeys:(BOOL)on {
@@ -1888,10 +1896,12 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       break;
    case C_SETUP: [self showSetup:_setup == c->id ? -1 : c->id]; break;
    case C_CLOSE: [self showSetup:-1]; break;
-   case C_SPEED:
-      atomic_store_explicit(&_ui->speed, (int8_t)((atomic_load_explicit(&_ui->speed, memory_order_relaxed) + 1) & 3), memory_order_relaxed);
+   case C_SPEED: {
+      MtPattern *q = [self pat];
+      atomic_store_explicit(&q->speed, (int8_t)((atomic_load_explicit(&q->speed, memory_order_relaxed) + 1) & 3), memory_order_relaxed);
       mt_ui_pattern_changed(_p, "Speed");
       break;
+   }
    case C_LEN:
       if (e.clickCount == 2) { mt_ui_set_length(_p, 16); break; }
       _lenValue = [self length];

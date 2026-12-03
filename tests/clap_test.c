@@ -1,6 +1,6 @@
 /* Loads the built bundle like a host and checks what the core test cannot:
  * the wrapper around mono_track.h. usage: clap_test "build/Mono Track.clap"
- *  - the bundle offers the fifteen machines, each with 78 parameters and the
+ *  - the bundle offers the fifteen machines, each with 80 parameters and the
  *    eight remote-control pages (SYN AMP FILT EFX LFO1 LFO2 LFO3 TRACK)
  *  - every machine's state round trip, which no other machine loads
  *  - the FX machines: their ports, defaults and latency; each passes its input
@@ -32,7 +32,11 @@
  *  - locks, trigless locks, MIDI notes ending locks (and the switch), stop
  *  - a host position that rounds backward does not play a step twice
  *  - 64 steps: a step past the length never plays; a short length wraps; the four
- *    speeds; a start in the middle of the song finds its step at that length */
+ *    speeds; a start in the middle of the song finds its step at that length
+ *  - patterns: PATTERN's texts A01-H16; version 9 states, refused bad ones, the oldest version that holds the state;
+ *    a change waits for the end, and takes the next pattern's length and speed there; asked back, it does not happen;
+ *    PATTERN AT ONCE; a start, a jump or a stop take it at once; PATTERN set on the first sample a start plays; its
+ *    modulation */
 #include <clap/clap.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -43,17 +47,20 @@
 #include <unistd.h>
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
-#define NPARAM 78
-#define PAT (8 + 8 * NPARAM)
+#define NPARAM 80
+#define V8PARAM 78   /* the parameters states hold before version 9 */
+#define PAT (8 + 8 * V8PARAM)
 #define WIDTH (PAT + 10 + 64 * 56)   /* the editor's, two bytes */
 #define STATE_SIZE (WIDTH + 2)
+#define PAT_BYTES (10 + 64 * 56)
 #define N 88200
-enum { SYN = 0, AMP = 8, FILT = 16, EFX = 24, DTIM = 27, LFO = 32, LEVEL = 56, LPKEY, HPKEY, BEND, MTUNE, POLY, TRIG_SYN, TRIG_FILT, TRIG_LFO, LOCK_END, ASSIGN };   /* ASSIGN: VEL 1, VEL 2, KEY 1, KEY 2, each PAGE DEST ADD */
+enum { SYN = 0, AMP = 8, FILT = 16, EFX = 24, DTIM = 27, LFO = 32, LEVEL = 56, LPKEY, HPKEY, BEND, MTUNE, POLY, TRIG_SYN, TRIG_FILT, TRIG_LFO, LOCK_END, ASSIGN,   /* ASSIGN: VEL 1, VEL 2, KEY 1, KEY 2, each PAGE DEST ADD */
+       PATTERN = ASSIGN + 12, PAT_NOW };
 static const char *const ids[15] = {"sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn",
    "thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger"};
 #define FX0 8   /* the first FX machine */
 
-typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_note_t n; } Event;
+typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_param_mod_t mo; clap_event_note_t n; } Event;
 typedef struct { clap_input_events_t api; Event v[NPARAM + 4]; uint32_t n; } Events;
 static uint32_t ev_size(const clap_input_events_t *e) { return ((const Events *)e->ctx)->n; }
 static const clap_event_header_t *ev_get(const clap_input_events_t *e, uint32_t i) { return &((const Events *)e->ctx)->v[i].h; }
@@ -97,7 +104,7 @@ static int at_tempo(const clap_plugin_t *p, double bpm, int num, int den) {
    return text_rescans;
 }
 
-typedef struct { uint8_t data[8192]; uint64_t size, pos; } Buffer;
+typedef struct { uint8_t data[32768]; uint64_t size, pos; } Buffer;   /* a state with up to eight patterns */
 static int64_t buf_write(const clap_ostream_t *s, const void *p, uint64_t n) { Buffer *b = s->ctx; if (b->size + n > sizeof b->data) return -1; memcpy(b->data + b->size, p, n); b->size += n; return (int64_t)n; }
 static int64_t buf_read(const clap_istream_t *s, void *p, uint64_t n) { Buffer *b = s->ctx; if (n > b->size - b->pos) n = b->size - b->pos; memcpy(p, b->data + b->pos, n); b->pos += n; return (int64_t)n; }
 
@@ -240,6 +247,87 @@ static void schedule(int m, const Set *set, int nset, const Sched *notes, int nn
    p->destroy(p);
    for (int i = 0; i < frames; ++i) CHECK(isfinite(l[i]) && isfinite(r[i]), "not finite at %d", i);
 }
+/* Patterns, in a version 9 state made from a fresh one's: each its number, trigs, length, speed and up to two locks. */
+typedef struct { int k; uint64_t trig; int length, speed; LockAt lock[2]; int nlock; } Pat;
+static Buffer v9(const clap_plugin_t *p, double want, double now, const Pat *pats, int npat) {
+   Buffer b = {{0}, 0, 0}, v = {{0}, 0, 0};
+   clap_ostream_t os = {&b, buf_write};
+   CHECK(((const clap_plugin_state_t *)p->get_extension(p, CLAP_EXT_STATE))->save(p, &os) && b.size >= 8 + 8 * V8PARAM, "save");
+   memcpy(v.data, b.data, 8 + 8 * V8PARAM);   /* the parameters that every version since 5 has there */
+   v.data[7] = 9;
+   memcpy(v.data + 8 + 8 * PATTERN, &want, 8);   /* little-endian doubles, as the plug-in writes them */
+   memcpy(v.data + 8 + 8 * PAT_NOW, &now, 8);
+   uint8_t *q = v.data + 8 + 8 * NPARAM;
+   q[3] = (uint8_t)npat;
+   q += 4;
+   for (int j = 0; j < npat; ++j, q += 1 + PAT_BYTES) {
+      q[0] = (uint8_t)pats[j].k;
+      for (int i = 0; i < 8; ++i) q[1 + i] = (uint8_t)(pats[j].trig >> (8 * i));
+      q[9] = (uint8_t)(pats[j].length ? pats[j].length : 16);
+      q[10] = (uint8_t)pats[j].speed;
+      memset(q + 11, 0xff, 64 * 56);
+      for (int i = 0; i < pats[j].nlock; ++i) q[11 + pats[j].lock[i].step * 56 + pats[j].lock[i].id] = (uint8_t)pats[j].lock[i].v;
+   }
+   v.size = (uint64_t)(q - v.data);
+   return v;
+}
+/* What a host does to PATTERN: id PATTERN or PAT_NOW sets it at that frame, -1 modulates PATTERN by v. */
+typedef struct { int at, id; double v; } Move;
+typedef struct { const Pat *pats; int npat; double want, now; const Move *moves; int nmoves; int jump_at; double jump_to; int stop_at, restart_at; } Song;
+/* A note from frame 100 and a transport playing from beat 0, as a song says: jumps, stops and PATTERN moves on block starts. */
+static void play(const Set *set, int nset, const Song *song, float *l, int frames) {
+   const clap_plugin_t *p = create(2);
+   set_params(p, set, nset);
+   Buffer v = v9(p, song->want, song->now, song->pats, song->npat);
+   clap_istream_t is = {&v, buf_read};
+   CHECK(((const clap_plugin_state_t *)p->get_extension(p, CLAP_EXT_STATE))->load(p, &is), "load the patterns");
+   CHECK(p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
+   Events ev = {{NULL, ev_size, ev_get}, {{{0}}}, 0};
+   ev.api.ctx = &ev;
+   clap_event_transport_t tr;
+   memset(&tr, 0, sizeof tr);
+   tr.tempo = 120;
+   static float right[4 * N];
+   for (int at = 0; at < frames; at += 256) {
+      const int n = frames - at < 256 ? frames - at : 256;
+      ev.n = 0;
+      for (int i = 0; i < song->nmoves; ++i) {
+         const Move *mv = &song->moves[i];
+         if (mv->at < at || mv->at >= at + n) continue;
+         const clap_event_header_t h = {mv->id < 0 ? sizeof(clap_event_param_mod_t) : sizeof(clap_event_param_value_t), (uint32_t)(mv->at - at), CLAP_CORE_EVENT_SPACE_ID,
+                                        (uint16_t)(mv->id < 0 ? CLAP_EVENT_PARAM_MOD : CLAP_EVENT_PARAM_VALUE), 0};
+         if (mv->id < 0) ev.v[ev.n++].mo = (clap_event_param_mod_t){h, PATTERN, NULL, -1, -1, -1, -1, mv->v};
+         else ev.v[ev.n++].v = (clap_event_param_value_t){h, (clap_id)mv->id, NULL, -1, -1, -1, -1, mv->v};
+      }
+      if (at <= 100 && 100 < at + n)
+         ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, (uint32_t)(100 - at), CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 48, 1.0};
+      for (uint32_t i = 1; i < ev.n; ++i)   /* in time order */
+         for (uint32_t j = i; j > 0 && ev.v[j].h.time < ev.v[j - 1].h.time; --j) { const Event t = ev.v[j]; ev.v[j] = ev.v[j - 1]; ev.v[j - 1] = t; }
+      tr.flags = CLAP_TRANSPORT_HAS_TEMPO;
+      if (!(song->stop_at && at >= song->stop_at && at < song->restart_at)) {
+         tr.flags |= CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+         const double beat = song->jump_at && at >= song->jump_at ? song->jump_to + (at - song->jump_at) / 22050.0 : at / 22050.0;
+         tr.song_pos_beats = (clap_beattime)llround(beat * CLAP_BEATTIME_FACTOR);
+      }
+      float *data[2] = {l + at, right + at};
+      clap_audio_buffer_t out;
+      memset(&out, 0, sizeof out);
+      out.data32 = data;
+      out.channel_count = 2;
+      clap_process_t pr;
+      memset(&pr, 0, sizeof pr);
+      pr.frames_count = (uint32_t)n;
+      pr.steady_time = -1;
+      pr.transport = &tr;
+      pr.audio_outputs = &out;
+      pr.audio_outputs_count = 1;
+      pr.in_events = &ev.api;
+      CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+   }
+   p->stop_processing(p);
+   p->deactivate(p);
+   p->destroy(p);
+}
 /* A running effect's level for a tone in both sides, over the last half of 0.6 s; a note first, if key is not -1, and its release. */
 static float tone_out[26460];
 static double tone(const clap_plugin_t *p, double hz, int key) {
@@ -301,7 +389,7 @@ int main(int argc, char **argv) {
          CHECK(rc->get(p, i, &pg) && !strcmp(pg.page_name, pages[i]), "page %u", i);
          for (int k = 0; k < 8; ++k) {
             const clap_id id = pg.param_ids[k];
-            if (i == 7 && k >= 6) { CHECK(id == CLAP_INVALID_ID, "track page slot"); continue; }
+            if (i == 7 && k >= 6) { CHECK(id == (clap_id)(PATTERN + k - 6), "track page slot %d: %u", k, id); continue; }
             if (id == CLAP_INVALID_ID) { CHECK(i == 0, "only SYN has gaps"); continue; }
             clap_param_info_t info;
             CHECK(pa->get_info(p, id, &info) && !(info.flags & CLAP_PARAM_IS_HIDDEN), "page %u knob %d", i, k);
@@ -312,7 +400,7 @@ int main(int argc, char **argv) {
       for (uint32_t i = 0; i < NPARAM; ++i) {   /* every value's text reads back to the same text, as the editor's typing needs */
          clap_param_info_t info;
          CHECK(pa->get_info(p, i, &info), "info");
-         const bool dest = (i >= LFO && i < LEVEL && (i - LFO) % 8 == 1) || (i >= ASSIGN && (i - ASSIGN) % 3 == 1);
+         const bool dest = (i >= LFO && i < LEVEL && (i - LFO) % 8 == 1) || (i >= ASSIGN && i < PATTERN && (i - ASSIGN) % 3 == 1);
          double page_hi = 0;
          if (dest) { clap_param_info_t pi; CHECK(pa->get_info(p, i - 1, &pi), "page info"); page_hi = pi.max_value; }
          for (int pg = 0; pg <= page_hi; ++pg) {   /* DEST's names come from its PAGE */
@@ -1137,7 +1225,7 @@ int main(int argc, char **argv) {
       b.pos = 0;
       CHECK(!((const clap_plugin_state_t *)other->get_extension(other, CLAP_EXT_STATE))->load(other, &is), "another machine's state");
       other->destroy(other);
-      b.pos = 0; b.data[7] = 9;
+      b.pos = 0; b.data[7] = 10;
       CHECK(!sq->load(q, &is), "unknown version");
       b.pos = 0; b.data[7] = 2; memset(b.data + 8 + 8 * LEVEL, 0xff, 8);
       CHECK(!sq->load(q, &is), "NaN value");
@@ -1270,7 +1358,7 @@ int main(int argc, char **argv) {
             CHECK(loads(q, state(&c, 6, 0, STATE_SIZE), PROJECT) && (o = saved(q, PROJECT)).size == STATE_SIZE && o.data[7] == 6, "a project's load kept it");
             CHECK(loads(q, state(&c, 8, 0, STATE_SIZE + 1), PROJECT) && saved(q, PROJECT).data[7] == 6, "version 8 with no bit");
             static const struct { int version, flags, size; } no[] = {{8, 1, STATE_SIZE}, {8, 1, STATE_SIZE + 2}, {8, 4, STATE_SIZE + 1}, {8, 0x81, STATE_SIZE + 1},
-                                                                         {8, 3, STATE_SIZE + 1}, {6, 1, STATE_SIZE + 1}, {7, 0, STATE_SIZE}, {9, 1, STATE_SIZE + 1}};
+                                                                         {8, 3, STATE_SIZE + 1}, {6, 1, STATE_SIZE + 1}, {7, 0, STATE_SIZE}, {10, 1, STATE_SIZE + 1}};
             for (int i = 0; i < (int)(sizeof no / sizeof *no); ++i)
                CHECK(!loads(q, state(&c, no[i].version, no[i].flags, no[i].size), PROJECT), "refused %d: version %d, bits %d, %d bytes", i, no[i].version, no[i].flags, no[i].size);
             /* an effect: bit 1 is its note 0, as version 7 */
@@ -1570,6 +1658,144 @@ int main(int argc, char **argv) {
          CHECK(rms(l, 800, 2 * S - 200) > 1e-3, "chord before the lock");
          CHECK(rms(l, 2 * S + 1000, 4 * S) < 1e-5, "a lock must reach all voices: %g", rms(l, 2 * S + 1000, 4 * S));
       }
+   }
+
+   /* patterns. A01 is silent: its step 0 locks VOL to 0 until the next trig, which is its step 0 again. B01 is loud: a
+    * trig on every step, no locks. A bar is 16 steps of S frames. */
+   {
+      const int S = 5513, B = 88200;
+      static float pl[4 * N];
+      Set hold[3] = {{AMP + 2, 127}, {AMP + 3, 10}, {LEVEL, 100}};
+      const Pat ab[2] = {{0, 1, 16, 0, {{0, AMP + 5, 0}}, 1}, {16, 0xffff, 16, 0, {{0}}, 0}};
+      #define LOUD(a, b) (rms(pl, a, b) > 1e-3)
+      #define QUIET(a, b) (rms(pl, a, b) < 1e-5)
+      /* a change waits for the pattern's end; asked back, it does not happen */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, 2 * B);
+      CHECK(QUIET(800, B - 200) && LOUD(B + 800, 2 * B), "B01 at the end of A01: %g %g", rms(pl, 800, B - 200), rms(pl, B + 800, 2 * B));
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}, {8 * S, PATTERN, 0}}, 2, 0, 0, 0, 0}, pl, 2 * B);
+      CHECK(QUIET(800, 2 * B), "B01 asked for and taken back");
+      /* on its last step it is too late: the step counter has passed the end a MIDI clock before the next bar */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{B - 256, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, 3 * B);
+      CHECK(QUIET(800, 2 * B - 200) && LOUD(2 * B + 800, 3 * B), "B01 asked for in A01's last clock: a bar later");
+      /* at once: B01 from its next trig, placed where it would be had it played from the song's start; in a step's first
+       * MIDI clock (919 frames) that step plays, as at a jump, after it the next */
+      play(hold, 3, &(Song){ab, 2, 0, 1, (Move[]){{4 * S + 1000, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 5 * S - 200) && LOUD(5 * S + 800, B), "AT ONCE: %g %g", rms(pl, 800, 5 * S - 200), rms(pl, 5 * S + 800, B));
+      /* at once on a step's first sample: that step is B01's */
+      play(hold, 3, &(Song){ab, 2, 0, 1, (Move[]){{22050, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 22050 - 200) && LOUD(22050 + 800, B), "AT ONCE on step 4's first sample");
+      play(hold, 3, &(Song){ab, 2, 0, 1, (Move[]){{4 * S + 900, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 4 * S - 200) && LOUD(4 * S + 1700, B), "AT ONCE in step 4's first clock");
+      /* AT ONCE turned on while a change waits; in step 6's first clock, step 6 is B01's */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{2 * S, PATTERN, 16}, {6 * S + 1000, PAT_NOW, 1}}, 2, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 7 * S - 200) && LOUD(7 * S + 800, B), "AT ONCE turned on");
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{2 * S, PATTERN, 16}, {33980, PAT_NOW, 1}}, 2, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 33980 - 200) && LOUD(33980 + 800, 7 * S - 200), "AT ONCE turned on in step 6's first clock");
+      /* at once to a pattern of another length: placed by the song's start, B01 of 12 steps is on its step 8 at step 20 */
+      {
+         const Pat twelve[2] = {ab[0], {16, 1 << 9, 12, 0, {{0}}, 0}};
+         play(hold, 3, &(Song){twelve, 2, 0, 1, (Move[]){{B + 4 * S + 1000, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, 2 * B);
+         CHECK(QUIET(B + 800, B + 5 * S - 200) && LOUD(B + 5 * S + 800, B + 9 * S - 200), "AT ONCE placed B01 at its step 8: %g",
+               rms(pl, B + 5 * S + 800, B + 9 * S - 200));
+      }
+      /* modulated: at the end, or at once */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{4 * S, -1, 16}}, 1, 0, 0, 0, 0}, pl, 2 * B);
+      CHECK(QUIET(800, B - 200) && LOUD(B + 800, 2 * B), "modulated to B01");
+      play(hold, 3, &(Song){ab, 2, 0, 1, (Move[]){{4 * S + 1000, -1, 16}}, 1, 0, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 5 * S - 200) && LOUD(5 * S + 800, B), "modulated to B01 at once");
+      /* PATTERN on the first sample a start plays, as a host sends automation at a start */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{0, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, B);
+      CHECK(LOUD(800, B), "B01 set as the transport starts");
+      /* stopped, a state's PATTERN plays from the start */
+      play(hold, 3, &(Song){ab, 2, 16, 0, NULL, 0, 0, 0, 0, 0}, pl, B);
+      CHECK(LOUD(800, B), "a state's B01");
+      /* a jump takes it at once: back to beat 0 from step 8 */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}}, 1, 44032, 0, 0, 0}, pl, B);
+      CHECK(QUIET(800, 44032 - 200) && LOUD(44032 + 800, B), "a jump plays B01");
+      /* so does a stop: on restart B01 plays on at its place */
+      play(hold, 3, &(Song){ab, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}}, 1, 0, 0, 33024, 44032}, pl, 2 * B);
+      CHECK(LOUD(44032 + 800, B - 200) && LOUD(B + 800, 2 * B), "B01 after a stop");
+      /* the next pattern's speed from its first step: at 3/4X, step 1 eight MIDI clocks after it (the counter has the old 1X
+       * on the clock it wraps; were step 0 timed at 1X, it would run again and step 1 late) */
+      {
+         const Pat slow[2] = {ab[0], {16, 3, 4, 2, {{0, AMP + 5, 0}}, 1}};
+         play(hold, 3, &(Song){slow, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, 2 * B);
+         CHECK(QUIET(B + 600, B + 7350 - 200) && LOUD(B + 7350 + 800, B + 12000), "3/4X: step 1 eight clocks after step 0: %g",
+               rms(pl, B + 7350 + 800, B + 12000));
+      }
+      /* the next pattern's length and speed at the wrap: B01 is four steps, silent for two, loud for two */
+      for (int sp = 0; sp < 2; ++sp) {
+         const Pat four[2] = {ab[0], {16, 1 | 1 << 2, 4, sp, {{0, AMP + 5, 0}}, 1}};
+         const int T = sp ? S / 2 : S;   /* 2X: half a step */
+         play(hold, 3, &(Song){four, 2, 0, 0, (Move[]){{4 * S, PATTERN, 16}}, 1, 0, 0, 0, 0}, pl, 2 * B);
+         for (int k = 0; k < 6; k += 2) {
+            const int a = B + 2 * k * T;
+            CHECK(QUIET(a + 600, a + 2 * T - 200) && LOUD(a + 2 * T + 600, a + 4 * T - 200), "speed %d: four steps, part %d: %g %g", sp, k,
+                  rms(pl, a + 600, a + 2 * T - 200), rms(pl, a + 2 * T + 600, a + 4 * T - 200));
+         }
+      }
+      #undef LOUD
+      #undef QUIET
+
+      /* PATTERN's texts, and the switch beside it */
+      const clap_plugin_t *p = create(2);
+      const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
+      clap_param_info_t info;
+      CHECK(pa->get_info(p, PATTERN, &info) && !strcmp(info.name, "PATTERN") && !strcmp(info.module, "PATTERN") && info.max_value == 127
+            && (info.flags & CLAP_PARAM_IS_STEPPED) && (info.flags & CLAP_PARAM_IS_MODULATABLE) && (info.flags & CLAP_PARAM_IS_AUTOMATABLE), "PATTERN's info");
+      CHECK(pa->get_info(p, PAT_NOW, &info) && !strcmp(info.name, "PATTERN AT ONCE") && info.max_value == 1 && info.default_value == 0
+            && !(info.flags & CLAP_PARAM_IS_MODULATABLE), "PATTERN AT ONCE's info");
+      char t[CLAP_NAME_SIZE];
+      static const struct { int v; const char *t; } names[] = {{0, "A01"}, {15, "A16"}, {16, "B01"}, {17, "B02"}, {127, "H16"}};
+      for (int i = 0; i < 5; ++i) CHECK(pa->value_to_text(p, PATTERN, names[i].v, t, sizeof t) && !strcmp(t, names[i].t), "%d reads %s", names[i].v, t);
+      static const struct { const char *t; int v; } typed[] = {{"b2", 17}, {"C1", 32}, {"h16", 127}, {"A01", 0}, {"I1", -1}, {"A17", -1}, {"A0", -1}, {"A", -1}, {"", -1}, {"A1x", -1}, {"12", -1}};
+      for (int i = 0; i < 11; ++i) {
+         double x = -1;
+         const bool ok = pa->text_to_value(p, PATTERN, typed[i].t, &x);
+         CHECK(typed[i].v < 0 ? !ok : ok && x == typed[i].v, "'%s' reads %g", typed[i].t, ok ? x : -1);
+      }
+
+      /* version 9: a round trip; only A01 and PATTERN left alone saves in the oldest version that holds it; bad ones refused */
+      const clap_plugin_state_t *sq = p->get_extension(p, CLAP_EXT_STATE);
+      Buffer in = v9(p, 16, 1, ab, 2), out = {{0}, 0, 0};
+      clap_istream_t is = {&in, buf_read};
+      clap_ostream_t os = {&out, buf_write};
+      CHECK(sq->load(p, &is) && sq->save(p, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "version 9 round trip: %d of %d bytes", (int)out.size, (int)in.size);
+      in = v9(p, 0, 0, ab, 1); in.pos = 0; out.size = 0;
+      CHECK(sq->load(p, &is) && sq->save(p, &os) && out.size == STATE_SIZE && out.data[7] == 6 && out.data[PAT] == 1, "A01 alone saves as version 6");
+      in = v9(p, 0, 0, ab, 2); in.pos = 0; out.size = 0;
+      CHECK(sq->load(p, &is) && sq->save(p, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "B01 too, on A01: version 9");
+      in = v9(p, 3, 0, NULL, 0); in.pos = 0; out.size = 0;
+      CHECK(sq->load(p, &is) && sq->save(p, &os) && out.data[7] == 9 && out.size == 8 + 8 * NPARAM + 4, "PATTERN moved alone: version 9, %d bytes", (int)out.size);
+      /* what makes a pattern one to save: trigs, a length, a speed, a lock; H16 last */
+      const Pat six[6] = {ab[0], ab[1], {32, 0, 12, 0, {{0}}, 0}, {64, 0, 16, 1, {{0}}, 0}, {100, 0, 16, 0, {{5, AMP + 5, 3}}, 1}, {127, 2, 64, 3, {{63, LFO, 8}}, 1}};
+      in = v9(p, 127, 0, six, 6); in.pos = 0; out.size = 0;
+      CHECK(sq->load(p, &is) && sq->save(p, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "six patterns, H16 at 64 steps 3/2X");
+      /* the editor's width and the flags: KEYBOARD CAPTURE kept off, and an effect's note 0 */
+      for (int fx = 0; fx < 2; ++fx) {
+         const clap_plugin_t *e = fx ? create(FX0 + 1) : p;
+         const clap_plugin_state_t *se = e->get_extension(e, CLAP_EXT_STATE);
+         for (int flags = 0; flags < (fx ? 4 : 2); ++flags) {
+            in = v9(e, 16, 0, ab, 2); in.pos = 0; out.size = 0;
+            const int h = 8 + 8 * NPARAM;
+            in.data[h] = 0xae; in.data[h + 1] = 0x06; in.data[h + 2] = (uint8_t)flags;   /* 1710 */
+            CHECK(se->load(e, &is) && se->save(e, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "version 9, %s, flags %d", fx ? "an effect" : "a synth", flags);
+         }
+         if (fx) e->destroy(e);
+      }
+      const int head = 8 + 8 * NPARAM + 4, second = head + 1 + PAT_BYTES;
+      static const struct { int at, v; } bad[] = {{head - 1, 4}, {head - 1, 1}, {head - 1, 129}, {second, 0}, {second, 128}, {head, 16}, {head + 9, 1},
+                                                   {head + 9, 65}, {head + 10, 4}, {head + 11, 0xfe}, {head + 11 + LFO, 9}, {head - 2, 4}, {head - 2, 2}};
+      for (int i = 0; i < 13; ++i) {
+         in = v9(p, 0, 0, ab, 2); in.pos = 0;
+         in.data[bad[i].at] = (uint8_t)bad[i].v;
+         CHECK(!sq->load(p, &is), "bad version 9 state %d", i);
+      }
+      in = v9(p, 0, 0, ab, 2); in.pos = 0; in.size -= 1;
+      CHECK(!sq->load(p, &is), "a short version 9 state");
+      in = v9(p, 0, 0, ab, 2); in.pos = 0; in.size += 1;
+      CHECK(!sq->load(p, &is), "a long version 9 state");
+      p->destroy(p);
    }
 
    /* the FX machines */

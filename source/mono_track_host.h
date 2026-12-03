@@ -265,6 +265,8 @@ typedef struct {
    int end;     /* the length in use, 0x2bda3e */
    int wait;    /* clocks until the step routines run (0x2bc26c, in clocks) */
    int rec;     /* the step live recording writes to, 0x2bc288 */
+   int pat;     /* the pattern playing, 0x2bda2e */
+   int next;    /* the one to play after it, 0x2bda32: itself unless a change waits */
 } MtSeq;
 
 /* The playhead just before clock c, as if length and speed had been the same since clock 0. */
@@ -279,16 +281,19 @@ static void mt_seq_at(MtSeq *q, int64_t c, int length, int speed) {
    q->wait = q->clock ? n - q->clock : 0;
    q->rec = q->clock > (speed ? 2 : 3) ? (q->step + 1) % length : q->step;
 }
-/* One clock; length and speed are the pattern's now. Returns the step whose routines run, or -1. Live recording turns to
- * the next step in the middle of this one: at 1X after 3 of its 6 clocks, else after 2, of 3, 8 or 4. The clock on which
- * the step counter moves on leaves q->clock at 0. */
-static int mt_seq_clock(MtSeq *q, int length, int speed) {
+/* One clock. speed: the playing pattern's; next_length, next_speed: q->next's. Returns the step whose routines run, or -1.
+ * Live recording turns to the next step in the middle of this one: at 1X after 3 of its 6 clocks, else after 2, of 3, 8
+ * or 4. The clock on which the step counter moves on leaves q->clock at 0. When it passes the end, the next pattern
+ * plays from that clock (0x23901e): its length is the new end and the loop's first step reads its speed, while the
+ * counter has taken the old one's. A new length set meanwhile (0x23d004) would be the next one's on the unit; here
+ * each pattern keeps its own. */
+static int mt_seq_clock(MtSeq *q, int speed, int next_length, int next_speed) {
    const int run = q->wait < 1 ? q->step : -1;
    if (q->clock == (q->speed ? 2 : 3)) q->rec = q->step == q->end - 1 ? 0 : q->step + 1;
    if (++q->clock >= mt_clocks[q->speed]) {
       q->clock = 0;
       q->speed = speed;
-      if (++q->step >= q->end) { q->step = 0; q->end = length; }
+      if (++q->step >= q->end) { q->step = 0; q->end = next_length; q->pat = q->next; speed = next_speed; }
    }
    const int n = mt_clocks[q->speed];
    if (q->step == 0) q->speed = speed;

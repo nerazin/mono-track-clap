@@ -10,15 +10,21 @@
 enum {
    P_SYN = 0, P_AMP = 8, P_FILT = 16, P_EFX = 24, P_DTIM = 27, P_LFO = 32, P_LEVEL = 56,
    P_LPKEY, P_HPKEY, P_BEND, P_MTUNE, P_POLY, P_TRIG_SYN, P_TRIG_FILT, P_TRIG_LFO, P_LOCK_END,
-   P_ASSIGN, NPARAM = P_ASSIGN + 12   /* KIT ASSIGN: VEL rows 1 and 2, then KEY rows 1 and 2, each PAGE DEST ADD */
+   P_ASSIGN,             /* KIT ASSIGN: VEL rows 1 and 2, then KEY rows 1 and 2, each PAGE DEST ADD */
+   P_PATTERN = P_ASSIGN + 12, P_PAT_NOW, NPARAM   /* the pattern asked for, A01-H16, and whether it changes at once */
 };
-enum { UI_STEPS = 64, UI_PAGE = 16, UI_LOCKS = 56, UI_VOICES = 6 };
+enum { UI_STEPS = 64, UI_PAGE = 16, UI_LOCKS = 56, UI_VOICES = 6, UI_PATTERNS = 128 };
 
 /* Written by the editor or the audio thread, read by the other: all relaxed. */
 typedef struct {
    _Atomic uint64_t trig;                     /* the steps with a trig */
    _Atomic int8_t length, speed;              /* SCALE SETUP: 2-64 steps; 1X 2X 3/4X 3/2X */
    _Atomic int8_t lock[UI_STEPS][UI_LOCKS];   /* each step's locked values, -1 for none */
+} MtPattern;
+
+typedef struct {
+   MtPattern pat[UI_PATTERNS];                /* A01-H16 */
+   _Atomic uint8_t cur;                       /* the one playing, which the editor shows and edits */
    _Atomic int8_t active[UI_LOCKS];           /* the lock sounding now, -1 for the kit value */
    _Atomic int step;                          /* the playing step, -1 when stopped */
    _Atomic float mod[NPARAM];                 /* the host's modulation amount */
@@ -49,7 +55,8 @@ typedef struct {
    /* an LFO's pin on its way to a knob, main thread only: what is heard meanwhile is not saved */
    int pin;                         /* the LFO, or -1 */
    int pin_kit[2];                  /* PAGE and DEST as it was, */
-   uint64_t pin_steps;              /* or the locks of these steps, held when it was taken */
+   uint64_t pin_steps;              /* or the locks of these steps, held when it was taken, */
+   int pin_pat;                     /* in this pattern */
    int8_t pin_lock[UI_STEPS][2];
 } MtUi;
 

@@ -34,7 +34,7 @@ static MuKind mu_kind(int machine, int id) {
       {MU_BASE, MU_WDTH, 0, 0, MU_ATK, MU_FDEC, MU_OFS, MU_OFS},                              /* FILT */
       {MU_EQF, MU_EQG, MU_SRR, 0, MU_DSND, MU_DFB, MU_HP, MU_DWID},                           /* EFX; DTIM's echo is the wrapper's */
    };
-   if (id >= MU_ID_ASSIGN) return (id - MU_ID_ASSIGN) % 3 == 2 ? MU_ADD : MU_NONE;
+   if (id >= MU_ID_ASSIGN) return id < MU_ID_ASSIGN + 12 && (id - MU_ID_ASSIGN) % 3 == 2 ? MU_ADD : MU_NONE;   /* then PATTERN */
    if (id >= MU_ID_LFO) return id == MU_ID_LEVEL ? MU_VOL : id > MU_ID_LEVEL ? MU_NONE : id % 8 == 7 ? MU_DPTH : id % 8 == 6 ? MU_INTL : MU_NONE;
    if (id >= 8) return (MuKind)page[id / 8 - 1][id % 8];
    static const uint8_t kind[MT_MACHINES][8] = {

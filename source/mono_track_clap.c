@@ -21,6 +21,7 @@
 #include <clap/clap.h>
 #include <clap/ext/draft/undo.h>
 #include <clap/ext/state-context.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -88,7 +89,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.18.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.19.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -110,14 +111,17 @@ static double def_of(int m, int id) {
    if (MT_FX(m) && (id == P_AMP + W_DEC || id == P_AMP + W_REL)) return 127;   /* an effect: the envelope held open */
    if (id < P_LFO) return knob_def[id / 8 - 1][id % 8];
    if (id < P_LEVEL) return lfo_def[(id - P_LFO) % 8];
+   if (id >= P_PATTERN) return 0;
    if (id >= P_ASSIGN) return assign_def[id - P_ASSIGN];
    return id == P_LEVEL ? 100 : id == P_MTUNE ? 440 : id == P_POLY ? 0 : 1;
 }
-static bool is_switch(int id) { return id == P_LPKEY || id == P_HPKEY || (id >= P_POLY && id < P_ASSIGN); }
+static bool is_switch(int id) { return id == P_LPKEY || id == P_HPKEY || (id >= P_POLY && id < P_ASSIGN) || id == P_PAT_NOW; }
+static bool is_assign(int id) { return id >= P_ASSIGN && id < P_PATTERN; }
 static double lo_of(int id) { return id == P_MTUNE ? 400 : 0; }
 static double hi_of(int id) {
    if (id >= P_LFO && id < P_LEVEL && lfo_size[(id - P_LFO) % 8]) return lfo_size[(id - P_LFO) % 8] - 1;
-   if (id >= P_ASSIGN) return (int[]){8, 7, 127}[(id - P_ASSIGN) % 3];   /* PAGE, DEST, ADD + 64 */
+   if (is_assign(id)) return (int[]){8, 7, 127}[(id - P_ASSIGN) % 3];   /* PAGE, DEST, ADD + 64 */
+   if (id == P_PATTERN) return UI_PATTERNS - 1;
    return id == P_MTUNE ? 499.9 : id == P_BEND ? 7 : is_switch(id) ? 1 : 127;
 }
 /* an LFO parameter's value as the kit byte the OS reads */
@@ -129,7 +133,7 @@ static bool stepped(int id) { return (id >= P_LFO && id < P_LEVEL) || is_switch(
 /* The list fields: an LFO's, and ASSIGN's PAGE and DEST, which read as an LFO's do. -1 for the others. */
 static int list_field(int id) {
    if (id >= P_LFO && id < P_LEVEL) return (id - P_LFO) % 8;
-   if (id >= P_ASSIGN && (id - P_ASSIGN) % 3 < 2) return (id - P_ASSIGN) % 3;
+   if (is_assign(id) && (id - P_ASSIGN) % 3 < 2) return (id - P_ASSIGN) % 3;
    return -1;
 }
 
@@ -244,7 +248,8 @@ typedef struct Plugin {
    MtAlloc alloc;
    bool poly_held[128];               /* POLY: pitches held through MIDI in (0x2bc018) */
    int64_t seq_clock;                 /* the MIDI clock (24 a beat) the playhead is in, SEQ_STOPPED when stopped */
-   MtSeq seq;
+   MtSeq seq;                         /* seq.pat: the pattern playing, published as ui.cur */
+   bool seq_again;                    /* a pattern changed at once: its clock runs again, placed as at a jump */
    int seq_step;                      /* the step the playhead is in */
    uint8_t lock_on[7];                /* parameters away from the kit (0x2bc7c0) */
    int8_t queue[MT_LOCKS];            /* the next frame's locks: a value, QUEUE_KIT or QUEUE_NONE */
@@ -585,6 +590,7 @@ static void voice_off(Plugin *s, Voice *v, int key) {
       }
 }
 static void seq_note(Plugin *s);
+static void event(Plugin *s, const clap_event_header_t *h);
 static void note_on(Plugin *s, int key, int vel) {
    seq_note(s);
    if (!s->poly) { voice_on(s, &s->voice[0], key, vel); return; }
@@ -606,8 +612,18 @@ static void note_off(Plugin *s, int key) {
 
 /* ---- the pattern: up to 64 steps --------------------------------------------- */
 
-static int seq_length(const Plugin *s) { return atomic_load_explicit(&s->ui.length, memory_order_relaxed); }
-static int seq_speed(const Plugin *s) { return atomic_load_explicit(&s->ui.speed, memory_order_relaxed); }
+static int pat_length(const MtPattern *q) { return atomic_load_explicit(&q->length, memory_order_relaxed); }
+static int pat_speed(const MtPattern *q) { return atomic_load_explicit(&q->speed, memory_order_relaxed); }
+static void pat_clear(MtPattern *q) {
+   atomic_store_explicit(&q->trig, 0, memory_order_relaxed);
+   atomic_store_explicit(&q->length, 16, memory_order_relaxed);
+   atomic_store_explicit(&q->speed, 0, memory_order_relaxed);
+   for (int t = 0; t < MT_STEPS; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&q->lock[t][i], -1, memory_order_relaxed);
+}
+/* The pattern playing (audio thread), and the one the editor shows (main thread): the same but for a moment. */
+static MtPattern *pat_now(Plugin *s) { return &s->ui.pat[s->seq.pat]; }
+static MtPattern *pat_shown(Plugin *s) { return &s->ui.pat[atomic_load_explicit(&s->ui.cur, memory_order_relaxed)]; }
 
 /* ---- live recording ------------------------------------------------------------
  * The unit's LIVE RECORDING, for locks: a trig here plays no note to record. A turn is locked on the nearest step
@@ -618,12 +634,13 @@ static int rec_hold(const Plugin *s) { return atomic_load_explicit(&s->ui.rec, m
 static void rec_arrive(Plugin *s) {
    if (!atomic_load_explicit(&s->ui.rec, memory_order_relaxed)) return;
    const int step = s->seq.rec, hold = rec_hold(s);
+   MtPattern *q = pat_now(s);
    bool edited = hold >= 0;
    if (atomic_load_explicit(&s->ui.erase, memory_order_relaxed)) {
-      edited |= atomic_fetch_and_explicit(&s->ui.trig, ~(1ull << step), memory_order_relaxed) >> step & 1;
-      for (int i = 0; i < MT_LOCKS; ++i) edited |= atomic_exchange_explicit(&s->ui.lock[step][i], -1, memory_order_relaxed) >= 0;
+      edited |= atomic_fetch_and_explicit(&q->trig, ~(1ull << step), memory_order_relaxed) >> step & 1;
+      for (int i = 0; i < MT_LOCKS; ++i) edited |= atomic_exchange_explicit(&q->lock[step][i], -1, memory_order_relaxed) >= 0;
    }
-   if (hold >= 0) atomic_store_explicit(&s->ui.lock[step][hold >> 8], (int8_t)(hold & 0xff), memory_order_relaxed);
+   if (hold >= 0) atomic_store_explicit(&q->lock[step][hold >> 8], (int8_t)(hold & 0xff), memory_order_relaxed);
    if (edited) atomic_store_explicit(&s->rec_edited, true, memory_order_relaxed);
 }
 /* What was turned since the last block: it moves there as a knob does, not at once as a step's lock. */
@@ -641,7 +658,7 @@ static void rec_live(Plugin *s) {
 static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
    int8_t lock[MT_LOCKS];
    int ids[MT_LOCKS], values[MT_LOCKS];
-   for (int i = 0; i < MT_LOCKS; ++i) lock[i] = atomic_load_explicit(&s->ui.lock[step][i], memory_order_relaxed);
+   for (int i = 0; i < MT_LOCKS; ++i) lock[i] = atomic_load_explicit(&pat_now(s)->lock[step][i], memory_order_relaxed);
    const int hold = rec_hold(s);
    if (hold >= 0) lock[hold >> 8] = (int8_t)(hold & 0xff);   /* a knob held while recording sounds on, whatever ends locks */
    const int n = mt_step_locks(s->lock_on, lock, trig, ids, values);
@@ -657,33 +674,68 @@ static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
  * restarts the filter envelope and the LFOs and ends locks. In POLY those trigs
  * reach only the poly track's own voice (0x24bb50, CC 99 = 0x7f), voice 0 here. */
 static void seq_step(Plugin *s, int step) {
-   const bool trig = atomic_load_explicit(&s->ui.trig, memory_order_relaxed) >> step & 1;
+   const bool trig = atomic_load_explicit(&pat_now(s)->trig, memory_order_relaxed) >> step & 1;
    seq_apply(s, step, trig, false);
    if (trig) voice_trig(&s->voice[0], PEND_FILT | PEND_LFO);
    s->seq_step = step;
    atomic_store_explicit(&s->ui.step, step, memory_order_relaxed);
 }
+/* The pattern PATTERN asks for, with its modulation. */
+static int pat_wanted(const Plugin *s) { return (int)lrint(clamp(value(s, P_PATTERN) + s->mod[P_PATTERN], 0, UI_PATTERNS - 1)); }
+static void pat_play(Plugin *s, int k) {
+   s->seq.pat = s->seq.next = k;
+   atomic_store_explicit(&s->ui.cur, (uint8_t)k, memory_order_relaxed);
+}
+/* PATTERN moved (0x233cf8): stopped, the pattern changes now; playing, at the end of the one playing, as on the unit,
+ * or with PATTERN AT ONCE now, placed as a jump places it. Asking for the one playing again takes a waiting change back. */
+static void seq_pattern(Plugin *s) {
+   const int want = pat_wanted(s);
+   if (s->seq_clock != SEQ_STOPPED && value(s, P_PAT_NOW) < 0.5) { s->seq.next = want; return; }
+   if (want == s->seq.pat) { s->seq.next = want; return; }
+   pat_play(s, want);
+   s->seq_again = s->seq_clock != SEQ_STOPPED;
+}
+/* Runs clock c. placed: as at a start or a jump, which take the pattern asked for at once. */
+static void seq_run(Plugin *s, int64_t c, bool placed) {
+   if (placed) {
+      pat_play(s, pat_wanted(s));
+      mt_seq_at(&s->seq, c, pat_length(pat_now(s)), pat_speed(pat_now(s)));
+      s->seq_step = s->seq.step;
+      s->seq_again = false;
+      if (!s->seq.clock) rec_arrive(s);
+   }
+   s->seq_clock = c;
+   const MtPattern *next = &s->ui.pat[s->seq.next];
+   const int was = s->seq.pat, step = mt_seq_clock(&s->seq, pat_speed(pat_now(s)), pat_length(next), pat_speed(next));
+   if (s->seq.pat != was) atomic_store_explicit(&s->ui.cur, (uint8_t)s->seq.pat, memory_order_relaxed);
+   if (step >= 0) seq_step(s, step);
+   if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
+   atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
+}
 /* pos, frame: the playhead and one sample, in MIDI clocks. Each clock it enters runs
  * the firmware's clock routine (mt_seq_clock). A start or a jump puts it where the
  * pattern would be had it played from the start of the song at its present length
- * and speed; it then waits for the next step to begin. */
+ * and speed; it then waits for the next step to begin. A pattern changed at once runs
+ * the clock it came in again, so placed: on a step's first clock that step plays. */
 static void seq_advance(Plugin *s, double pos, double frame) {
    pos += SEQ_LEAD * frame;
    const int64_t c = (int64_t)floor(pos);
    const bool running = s->seq_clock != SEQ_STOPPED;
+   if (running && s->seq_again) seq_run(s, s->seq_clock, true);
    if (running && c == s->seq_clock) return;
    if (running && c == s->seq_clock - 1 && (double)s->seq_clock - pos < SEQ_SLACK * frame) return;
-   if (!running || c != s->seq_clock + 1) {
-      mt_seq_at(&s->seq, c, seq_length(s), seq_speed(s));
-      s->seq_step = s->seq.step;
-      s->seq_clock = c;
-      if (!s->seq.clock) rec_arrive(s);
+   seq_run(s, c, !running || c != s->seq_clock + 1);
+}
+/* A PATTERN change as far ahead as the steps run: on the beat a step starts on, it is in before that step. */
+static void seq_ahead(Plugin *s, const clap_input_events_t *ev, uint32_t from, uint32_t count, double until) {
+   for (uint32_t i = from; i < count; ++i) {
+      const clap_event_header_t *h = ev->get(ev, i);
+      if (!h || h->time > until) return;
+      if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && ((h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)
+            && ((const clap_event_param_value_t *)h)->param_id == P_PATTERN) || (h->type == CLAP_EVENT_PARAM_MOD
+            && h->size >= sizeof(clap_event_param_mod_t) && ((const clap_event_param_mod_t *)h)->param_id == P_PATTERN)))
+         event(s, h);
    }
-   s->seq_clock = c;
-   const int step = mt_seq_clock(&s->seq, seq_length(s), seq_speed(s));
-   if (step >= 0) seq_step(s, step);
-   if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
-   atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
 }
 /* A MIDI note on the running pattern: shown under its step, and by default it ends
  * every lock except the ones its own step holds. */
@@ -812,13 +864,15 @@ static void event(Plugin *s, const clap_event_header_t *h) {
          if (id < MT_LOCKS && x != was) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);   /* a new value replaces a sounding lock, as a knob does on the unit */
          set_value(s, id, x);
          text_follows(s, id, was, x);
+         if (id == P_PATTERN || id == P_PAT_NOW) seq_pattern(s);
       }
    } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const clap_event_param_mod_t *e = (const void *)h;
-      if (e->param_id <= P_LEVEL && e->note_id == -1 && e->port_index == -1 && e->channel == -1 && e->key == -1 && isfinite(e->amount))
+      if ((e->param_id <= P_LEVEL || e->param_id == P_PATTERN) && e->note_id == -1 && e->port_index == -1 && e->channel == -1 && e->key == -1 && isfinite(e->amount))
       {
          s->mod[e->param_id] = clamp(e->amount, -127, 127);
          atomic_store_explicit(&s->ui.mod[e->param_id], (float)s->mod[e->param_id], memory_order_relaxed);
+         if (e->param_id == P_PATTERN) seq_pattern(s);
       }
    } else if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
       const clap_event_note_t *e = (const void *)h;
@@ -904,6 +958,7 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
    if (atomic_exchange_explicit(&s->pattern_loaded, false, memory_order_relaxed)) {
       seq_clear(s);
       s->seq_clock = SEQ_STOPPED;   /* a new pattern: placed again at the next sample, as at a start */
+      pat_play(s, pat_wanted(s));
    }
    const clap_event_transport_t *tr = pr->transport;
    const bool playing = tr && (tr->flags & CLAP_TRANSPORT_IS_PLAYING) && (tr->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE);
@@ -915,12 +970,16 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
       }
       seq_stop(s);
    }
+   seq_pattern(s);   /* stopped, a change that waited happens */
    rec_live(s);
    const clap_input_events_t *ev = pr->in_events;
    const uint32_t count = ev && ev->size && ev->get ? ev->size(ev) : 0;
    uint32_t next = 0;
    for (uint32_t n = 0; n < pr->frames_count; ++n) {
-      if (playing) seq_advance(s, (beat + n * per_frame) * 24.0, per_frame * 24.0);   /* before the events: a step's locks precede its notes */
+      if (playing) {   /* before the events: a step's locks precede its notes */
+         seq_ahead(s, ev, next, count, n + SEQ_LEAD);
+         seq_advance(s, (beat + n * per_frame) * 24.0, per_frame * 24.0);
+      }
       for (; next < count; ++next) {
          const clap_event_header_t *h = ev->get(ev, next);
          if (h && h->time > n) break;
@@ -968,6 +1027,7 @@ static void param_name(int m, int id, char *out, size_t cap) {
    else if (id < P_LFO) snprintf(out, cap, "%s %s", page_name[id / 8], knob_label[id / 8 - 1][id % 8]);
    else if (id < P_LEVEL) snprintf(out, cap, "LFO%d %s", (id - P_LFO) / 8 + 1, lfo_label[(id - P_LFO) % 8]);
    else if (id < P_ASSIGN) snprintf(out, cap, "%s", track_label[id - P_LEVEL]);
+   else if (id >= P_PATTERN) snprintf(out, cap, "%s", id == P_PATTERN ? "PATTERN" : "PATTERN AT ONCE");
    else snprintf(out, cap, "%s %d %s", id - P_ASSIGN < 6 ? "VEL" : "KEY", (id - P_ASSIGN) / 3 % 2 + 1, assign_field[(id - P_ASSIGN) % 3]);
 }
 
@@ -978,12 +1038,12 @@ static bool params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t *p
    memset(pi, 0, sizeof *pi);
    pi->id = i;
    pi->flags = hidden(s->machine, (int)i) ? CLAP_PARAM_IS_HIDDEN
-             : CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (i <= P_LEVEL ? CLAP_PARAM_IS_MODULATABLE : 0)
+             : CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (i <= P_LEVEL || i == P_PATTERN ? CLAP_PARAM_IS_MODULATABLE : 0)
                | (stepped((int)i) ? CLAP_PARAM_IS_STEPPED : 0);
    param_name(s->machine, (int)i, pi->name, sizeof pi->name);
    if (i < P_LFO) snprintf(pi->module, sizeof pi->module, "%s", page_name[i / 8]);
    else if (i < P_LEVEL) snprintf(pi->module, sizeof pi->module, "LFO%d", (int)(i - P_LFO) / 8 + 1);
-   else snprintf(pi->module, sizeof pi->module, i < P_ASSIGN ? "TRACK" : "ASSIGN");
+   else snprintf(pi->module, sizeof pi->module, i < P_ASSIGN ? "TRACK" : i < P_PATTERN ? "ASSIGN" : "PATTERN");
    pi->min_value = lo_of((int)i);
    pi->max_value = hi_of((int)i);
    pi->default_value = def_of(s->machine, (int)i);
@@ -1005,7 +1065,7 @@ static const char *dest_name(int m, int page, int dest) {
 }
 static bool bipolar(int m, int id) {
    if (id < P_AMP) return machines[m].bipolar >> id & 1;
-   if (id >= P_ASSIGN) return (id - P_ASSIGN) % 3 == 2;   /* ADD: knob - 64 */
+   if (id >= P_ASSIGN) return is_assign(id) && (id - P_ASSIGN) % 3 == 2;   /* ADD: knob - 64 */
    return id < P_LFO && (knob_bipolar[id / 8 - 1] >> (id % 8) & 1);
 }
 /* ENS's PCH2-4: the step of ms_ens_steps a knob value selects, and its interval in semitones */
@@ -1059,6 +1119,8 @@ static int parse_number(const char *text, double *x) {
    return 2;
 }
 /* a signed number, without the sign when it reads as zero ("0.0", not "+0.0" or "-0.0") */
+/* A01 to H16: eight banks of sixteen. */
+static void pattern_text(char *out, uint32_t cap, int k) { snprintf(out, cap, "%c%02d", 'A' + k / 16, k % 16 + 1); }
 static void signed_text(char *out, uint32_t cap, const char *fmt, double x) {
    snprintf(out, cap, fmt, x);
    if ((out[0] == '+' || out[0] == '-') && out[1] && strspn(out + 1, "0.") == strlen(out + 1)) memmove(out, out + 1, strlen(out));
@@ -1214,7 +1276,8 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
       }
       default: snprintf(out, cap, "%d", k); break;
       }
-   } else if (id >= P_ASSIGN) signed_text(out, cap, "%+.0f", (double)(lrint(clamp(v, 0, 127)) - 64));   /* ADD */
+   } else if (is_assign(id)) signed_text(out, cap, "%+.0f", (double)(lrint(clamp(v, 0, 127)) - 64));   /* ADD */
+   else if (id == P_PATTERN) pattern_text(out, cap, (int)lrint(clamp(v, 0, UI_PATTERNS - 1)));
    else if (is_switch(id)) snprintf(out, cap, "%s", v >= 0.5 ? "ON" : "OFF");
    else if (is_ens_pitch(m, id)) {   /* unison mutes the oscillator; the just intervals show their cents and ratio */
       const int st = ens_step(v);
@@ -1245,6 +1308,14 @@ static int match(const char *text, const char *const *names, int n) {
    return -1;
 }
 static bool value_of(const Plugin *s, int id, const char *text, double by, double *v) {
+   if (id == P_PATTERN) {   /* "A01" to "H16", "a1" too */
+      const int bank = toupper((unsigned char)text[0]) - 'A';
+      char *end = NULL;
+      const long n = bank >= 0 && bank < 8 && isdigit((unsigned char)text[1]) ? strtol(text + 1, &end, 10) : 0;
+      if (n < 1 || n > 16 || *end) return false;
+      *v = 16 * bank + n - 1;
+      return true;
+   }
    if (list_field(id) >= 0) {
       const char *const *list[8] = {lfo_page, NULL, lfo_trig, lfo_wave, lfo_mult, NULL, NULL, NULL};
       const int f = list_field(id);
@@ -1352,71 +1423,139 @@ static const clap_plugin_params_t params = {params_count, params_info, params_ge
  * Version 7 (0.15.0) is the same, of an effect that starts on note 0. One that came with an older state
  * starts on C4 for good, and is still saved as version 6: it sounds as it was saved.
  * Version 8 (0.17.7) adds a byte of flags: bit 0, KEYBOARD CAPTURE starts off (DEFAULT); bit 1, what version 7
- * says. Only an instance with bit 0 is saved so, and never in a preset: others still load in older versions. */
+ * says. Only an instance with bit 0 is saved so, and never in a preset: others still load in older versions.
+ * Version 9 (0.19.0) holds every parameter, PATTERN and PATTERN AT ONCE too, then the width, the flags, and the
+ * patterns that have something: their count (a byte), then each one's number and its bytes as version 4 has them.
+ * Only an instance with more than A01, or those two parameters moved, is saved so. */
 #define STATE_V1 (8 + 8 * 61)
+#define PAT_BYTES (10 + MT_STEPS * MT_LOCKS)
 #define STATE_16(n) (8 + 8 * (n) + 2 + 16 * MT_LOCKS)
-#define STATE_64(n) (8 + 8 * (n) + 10 + MT_STEPS * MT_LOCKS)
-#define STATE_V6 (STATE_64(NPARAM) + 2)
+#define STATE_64(n) (8 + 8 * (n) + PAT_BYTES)
+#define STATE_V6 (STATE_64(P_PATTERN) + 2)
 #define STATE_V8 (STATE_V6 + 1)
+#define STATE_V9 (8 + 8 * NPARAM + 4)
+#define STATE_MAX (STATE_V9 + UI_PATTERNS * (1 + PAT_BYTES))
 /* The editor's size closest to this width: its own aspect, 0.5x to 2x. */
 static void gui_fit(double width, uint32_t *w, uint32_t *h) {
    *w = (uint32_t)lround(clamp(width, MT_GUI_W * 0.5, MT_GUI_W * 2.0));
    *h = *w * MT_GUI_H / MT_GUI_W;
+}
+static bool pat_has(const MtPattern *q) {
+   if (atomic_load_explicit(&q->trig, memory_order_relaxed) || pat_length(q) != 16 || pat_speed(q)) return true;
+   for (int t = 0; t < MT_STEPS; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i)
+         if (atomic_load_explicit(&q->lock[t][i], memory_order_relaxed) >= 0) return true;
+   return false;
+}
+/* Pattern k as a state holds it. Where a pin only hovers, what was there is saved. */
+static void pat_save(const Plugin *s, int k, uint8_t *out) {
+   const MtPattern *q = &s->ui.pat[k];
+   const uint64_t trig = atomic_load_explicit(&q->trig, memory_order_relaxed);
+   for (int b = 0; b < 8; ++b) out[b] = (uint8_t)(trig >> (8 * b));
+   out[8] = (uint8_t)pat_length(q);
+   out[9] = (uint8_t)pat_speed(q);
+   for (int t = 0; t < MT_STEPS; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) out[10 + t * MT_LOCKS + i] = (uint8_t)atomic_load_explicit(&q->lock[t][i], memory_order_relaxed);
+   for (int j = 0; j < 2 && s->ui.pin >= 0 && k == s->ui.pin_pat; ++j)
+      for (int t = 0; t < MT_STEPS; ++t)
+         if (s->ui.pin_steps >> t & 1) out[10 + t * MT_LOCKS + P_LFO + 8 * s->ui.pin + j] = (uint8_t)s->ui.pin_lock[t][j];
+}
+/* Checks a pattern's bytes, from a state of this many steps. */
+static bool pat_valid(const uint8_t *b, int steps, int head, bool scale) {
+   if (scale && (b[8] < 2 || b[8] > MT_STEPS || b[9] > 3)) return false;
+   for (int t = 0; t < steps; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) {
+         const int x = (int8_t)b[head + t * MT_LOCKS + i];
+         if (x < -1 || x > hi_of(i)) return false;
+      }
+   return true;
+}
+static void pat_load(MtPattern *q, const uint8_t *b, int steps, int head, bool scale) {
+   uint64_t trig = 0;
+   for (int i = 0; i < steps / 8; ++i) trig |= (uint64_t)b[i] << (8 * i);
+   atomic_store_explicit(&q->trig, trig, memory_order_relaxed);
+   atomic_store_explicit(&q->length, (int8_t)(scale ? b[8] : 16), memory_order_relaxed);
+   atomic_store_explicit(&q->speed, (int8_t)(scale ? b[9] : 0), memory_order_relaxed);
+   for (int t = 0; t < MT_STEPS; ++t)
+      for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&q->lock[t][i], t < steps ? (int8_t)b[head + t * MT_LOCKS + i] : -1, memory_order_relaxed);
+}
+static bool put(const clap_ostream_t *st, const uint8_t *b, uint64_t size) {
+   for (uint64_t done = 0; done < size;) {
+      const int64_t n = st && st->write ? st->write(st, b + done, size - done) : -1;
+      if (n <= 0) return false;
+      done += (uint64_t)n;
+   }
+   return true;
 }
 /* A preset holds no editor size and no KEYBOARD CAPTURE: what is loaded from one opens as it would. */
 static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Plugin *s = p->plugin_data;
    uint8_t buf[STATE_V8] = {0};
    const bool zero = MT_FX(s->machine) && !atomic_load_explicit(&s->start_note, memory_order_relaxed), off = s->keys_off && context != CLAP_STATE_CONTEXT_FOR_PRESET;
-   const size_t size = off ? STATE_V8 : STATE_V6;
+   bool many = value(s, P_PATTERN) != def_of(s->machine, P_PATTERN) || value(s, P_PAT_NOW) != def_of(s->machine, P_PAT_NOW);
+   for (int k = 1; k < UI_PATTERNS && !many; ++k) many = pat_has(&s->ui.pat[k]);
+   const int count = many ? NPARAM : P_PATTERN;
    memcpy(buf, machines[s->machine].magic, 4);
-   buf[7] = off ? 8 : zero ? 7 : 6;
-   if (off) buf[STATE_V6] = 1 | (zero ? 2 : 0);
-   for (int i = 0; i < NPARAM; ++i)
+   buf[7] = many ? 9 : off ? 8 : zero ? 7 : 6;
+   for (int i = 0; i < count; ++i)
       for (int b = 0; b < 8; ++b) buf[8 + 8 * i + b] = (uint8_t)(to_bits(value(s, i)) >> (8 * b));
-   uint8_t *pat = buf + 8 + 8 * NPARAM;
-   const uint64_t trig = atomic_load_explicit(&s->ui.trig, memory_order_relaxed);
-   for (int b = 0; b < 8; ++b) pat[b] = (uint8_t)(trig >> (8 * b));
-   pat[8] = (uint8_t)seq_length(s);
-   pat[9] = (uint8_t)seq_speed(s);
-   for (int t = 0; t < MT_STEPS; ++t)
-      for (int i = 0; i < MT_LOCKS; ++i)
-         pat[10 + t * MT_LOCKS + i] = (uint8_t)atomic_load_explicit(&s->ui.lock[t][i], memory_order_relaxed);
-   for (int k = 0; k < 2 && s->ui.pin >= 0; ++k) {   /* where a pin only hovers is not saved: what it was is */
+   for (int k = 0; k < 2 && s->ui.pin >= 0 && !s->ui.pin_steps; ++k) {   /* where a pin only hovers, what it was is saved */
       const int id = P_LFO + 8 * s->ui.pin + k;
-      if (!s->ui.pin_steps)
-         for (int b = 0; b < 8; ++b) buf[8 + 8 * id + b] = (uint8_t)(to_bits(s->ui.pin_kit[k]) >> (8 * b));
-      for (int t = 0; t < MT_STEPS; ++t)
-         if (s->ui.pin_steps >> t & 1) pat[10 + t * MT_LOCKS + id] = (uint8_t)s->ui.pin_lock[t][k];
+      for (int b = 0; b < 8; ++b) buf[8 + 8 * id + b] = (uint8_t)(to_bits(s->ui.pin_kit[k]) >> (8 * b));
    }
+   uint8_t *tail = buf + (many ? STATE_V9 - 4 : STATE_V6 - 2);
    if (s->gui_w && context != CLAP_STATE_CONTEXT_FOR_PRESET) {
       uint32_t w, h;
       gui_fit(s->gui_w, &w, &h);
-      buf[STATE_V6 - 2] = (uint8_t)w;
-      buf[STATE_V6 - 1] = (uint8_t)(w >> 8);
+      tail[0] = (uint8_t)w;
+      tail[1] = (uint8_t)(w >> 8);
    }
-   for (uint64_t done = 0; done < size;) {
-      const int64_t n = st && st->write ? st->write(st, buf + done, size - done) : -1;
-      if (n <= 0) return false;
-      done += (uint64_t)n;
+   if (!many) {
+      pat_save(s, 0, buf + 8 + 8 * count);
+      if (off) buf[STATE_V6] = 1 | (zero ? 2 : 0);
+      return put(st, buf, off ? STATE_V8 : STATE_V6);
+   }
+   tail[2] = (off ? 1 : 0) | (zero ? 2 : 0);
+   uint8_t list[UI_PATTERNS];   /* looked at once: live recording may change a pattern meanwhile, and the count must hold */
+   int n = 0;
+   for (int k = 0; k < UI_PATTERNS; ++k)
+      if (pat_has(&s->ui.pat[k])) list[n++] = (uint8_t)k;
+   tail[3] = (uint8_t)n;
+   if (!put(st, buf, STATE_V9)) return false;
+   for (int j = 0; j < n; ++j) {
+      uint8_t one[1 + PAT_BYTES];
+      one[0] = list[j];
+      pat_save(s, list[j], one + 1);
+      if (!put(st, one, sizeof one)) return false;
    }
    return true;
 }
+static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context);
 static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Plugin *s = p->plugin_data;
-   uint8_t buf[STATE_V8 + 1];   /* one more: a longer state is no state */
+   uint8_t *buf = malloc(STATE_MAX + 1);   /* one more: a longer state is no state */
    uint64_t got = 0;
-   while (got < sizeof buf) {
-      const int64_t n = st && st->read ? st->read(st, buf + got, sizeof buf - got) : -1;
-      if (n < 0) return false;
+   while (buf && got < STATE_MAX + 1) {
+      const int64_t n = st && st->read ? st->read(st, buf + got, STATE_MAX + 1 - got) : -1;
+      if (n < 0) { free(buf); return false; }
       if (n == 0) break;
       got += (uint64_t)n;
    }
+   const bool ok = buf && state_take(s, buf, got, context);
+   free(buf);
+   return ok;
+}
+static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context) {
    if (got < 8 || memcmp(buf, machines[s->machine].magic, 4) || buf[4] || buf[5] || buf[6]) return false;
-   const int version = buf[7], flags = version == 8 && got == STATE_V8 ? buf[STATE_V6] : 0;
-   if (version < 1 || version > 8 || (version == 7 && !MT_FX(s->machine)) || flags & ~3 || (flags & 2 && !MT_FX(s->machine))) return false;
-   const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : NPARAM;
-   if (got != (uint64_t)(version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : version < 8 ? STATE_V6 : STATE_V8)) return false;
+   const int version = buf[7];
+   if (version < 1 || version > 9 || (version == 7 && !MT_FX(s->machine))) return false;
+   const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : version < 9 ? P_PATTERN : NPARAM;
+   const int n = version == 9 && got >= STATE_V9 ? buf[STATE_V9 - 1] : 0;
+   const uint64_t size = version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : version < 8 ? STATE_V6
+                       : version == 8 ? STATE_V8 : STATE_V9 + (uint64_t)n * (1 + PAT_BYTES);
+   if (got != size || n > UI_PATTERNS) return false;
+   const int flags = version == 8 ? buf[STATE_V6] : version == 9 ? buf[STATE_V9 - 2] : 0;
+   if (flags & ~3 || (flags & 2 && !MT_FX(s->machine))) return false;
    double v[NPARAM];
    for (int i = 0; i < NPARAM; ++i) {
       if (i >= count) { v[i] = def_of(s->machine, i); continue; }
@@ -1425,35 +1564,30 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       v[i] = bits_to(u);
       if (!isfinite(v[i]) || v[i] < lo_of(i) || v[i] > hi_of(i)) return false;
    }
-   /* the pattern; 16 steps before version 4, at length 16 and 1X */
-   const uint8_t *pat = version >= 2 ? buf + 8 + 8 * count : NULL;
+   /* the patterns: one before version 9, of 16 steps before version 4, at length 16 and 1X */
+   const uint8_t *one = version >= 2 && version < 9 ? buf + 8 + 8 * count : NULL, *list = buf + STATE_V9;
    const int steps = version >= 4 ? MT_STEPS : 16, head = version >= 4 ? 10 : 2;
-   uint64_t trig = 0;
-   int length = 16, speed = 0;
-   if (pat) {
-      for (int b = 0; b < steps / 8; ++b) trig |= (uint64_t)pat[b] << (8 * b);
-      if (version >= 4) { length = pat[8]; speed = pat[9]; }
-      if (length < 2 || length > MT_STEPS || speed > 3) return false;
-      for (int t = 0; t < steps; ++t)
-         for (int i = 0; i < MT_LOCKS; ++i) {
-            const int x = (int8_t)pat[head + t * MT_LOCKS + i];
-            if (x < -1 || x > hi_of(i)) return false;
-         }
+   if (one && !pat_valid(one, steps, head, version >= 4)) return false;
+   for (int j = 0; j < n; ++j) {
+      const uint8_t *b = list + j * (1 + PAT_BYTES);
+      if (b[0] >= UI_PATTERNS || (j && b[0] <= b[-1 - PAT_BYTES]) || !pat_valid(b + 1, MT_STEPS, 10, true)) return false;
    }
+   const int width = version >= 6 ? (version == 9 ? buf[STATE_V9 - 4] | buf[STATE_V9 - 3] << 8 : buf[STATE_V6 - 2] | buf[STATE_V6 - 1] << 8) : 0;
    if (!s->gui_opened && context != CLAP_STATE_CONTEXT_FOR_PRESET) {   /* once opened, undo does not move the window */
-      s->gui_w = version >= 6 ? buf[STATE_V6 - 2] | (uint32_t)buf[STATE_V6 - 1] << 8 : 0;
+      s->gui_w = (uint32_t)width;
       s->gui_h = 0;
       if (s->gui_w) gui_fit(s->gui_w, &s->gui_w, &s->gui_h);
       s->keys_off = flags & 1;
    }
    for (int i = 0; i < NPARAM; ++i) set_value(s, i, v[i]);
-   atomic_store_explicit(&s->start_note, start_of(s->machine, version == 8 ? (flags & 2 ? 7 : 6) : version), memory_order_relaxed);
-   atomic_store_explicit(&s->ui.trig, trig, memory_order_relaxed);
-   atomic_store_explicit(&s->ui.length, (int8_t)length, memory_order_relaxed);
-   atomic_store_explicit(&s->ui.speed, (int8_t)speed, memory_order_relaxed);
-   for (int t = 0; t < MT_STEPS; ++t)
-      for (int i = 0; i < MT_LOCKS; ++i)
-         atomic_store_explicit(&s->ui.lock[t][i], pat && t < steps ? (int8_t)pat[head + t * MT_LOCKS + i] : -1, memory_order_relaxed);
+   atomic_store_explicit(&s->start_note, start_of(s->machine, version >= 8 ? (flags & 2 ? 7 : 6) : version), memory_order_relaxed);
+   for (int k = 0, j = 0; k < UI_PATTERNS; ++k) {
+      const uint8_t *b = j < n ? list + j * (1 + PAT_BYTES) : NULL;
+      if (b && b[0] == k) { pat_load(&s->ui.pat[k], b + 1, MT_STEPS, 10, true); ++j; }
+      else if (k == 0 && one) pat_load(&s->ui.pat[0], one, steps, head, version >= 4);
+      else pat_clear(&s->ui.pat[k]);
+   }
+   atomic_store_explicit(&s->ui.cur, (uint8_t)lrint(v[P_PATTERN]), memory_order_relaxed);
    atomic_store_explicit(&s->pattern_loaded, true, memory_order_relaxed);
    atomic_store_explicit(&s->ui.rec, false, memory_order_relaxed);   /* what it recorded is not in this pattern */
    atomic_store_explicit(&s->rec_edited, false, memory_order_relaxed);
@@ -1479,7 +1613,7 @@ static bool remote_get(const clap_plugin_t *p, uint32_t i, clap_remote_controls_
    snprintf(page->page_name, sizeof page->page_name, "%s", names[i]);
    page->page_id = i;
    for (int k = 0; k < CLAP_REMOTE_CONTROLS_COUNT; ++k)
-      page->param_ids[k] = i == 7 ? (k < 6 ? (clap_id)(P_LEVEL + k) : CLAP_INVALID_ID)
+      page->param_ids[k] = i == 7 ? (clap_id)(k < 6 ? P_LEVEL + k : P_PATTERN + k - 6)
                          : i == 0 && hidden(s->machine, k) ? CLAP_INVALID_ID : (clap_id)(8 * i + k);
    return true;
 }
@@ -1642,7 +1776,7 @@ static int8_t rec_value(int id, double x) { return (int8_t)lrint(clamp(x, lo_of(
 void mt_ui_rec_turn(const clap_plugin_t *p, int id, double x) {
    Plugin *s = p->plugin_data;
    const int8_t v = rec_value(id, x);
-   atomic_store_explicit(&s->ui.lock[atomic_load_explicit(&s->ui.rec_step, memory_order_relaxed)][id], v, memory_order_relaxed);
+   atomic_store_explicit(&pat_shown(s)->lock[atomic_load_explicit(&s->ui.rec_step, memory_order_relaxed)][id], v, memory_order_relaxed);
    atomic_store_explicit(&s->rec_edited, true, memory_order_relaxed);
    atomic_store_explicit(&s->ui.live[id], v, memory_order_relaxed);
 }
@@ -1653,29 +1787,30 @@ void mt_ui_rec_hold(const clap_plugin_t *p, int id, double x) {
 /* SCALE SETUP's length, moved one step at a time as the unit's arrow keys move it, so
  * each page it reaches is filled as the unit fills it (mt_grow_page). The playhead
  * takes a new length when the pattern next wraps. */
-static bool page_empty(const Plugin *s, int page) {
-   if (atomic_load_explicit(&s->ui.trig, memory_order_relaxed) >> (16 * page) & 0xffff) return false;
+static bool page_empty(const MtPattern *q, int page) {
+   if (atomic_load_explicit(&q->trig, memory_order_relaxed) >> (16 * page) & 0xffff) return false;
    for (int t = 16 * page; t < 16 * page + 16; ++t)
       for (int i = 0; i < MT_LOCKS; ++i)
-         if (atomic_load_explicit(&s->ui.lock[t][i], memory_order_relaxed) >= 0) return false;
+         if (atomic_load_explicit(&q->lock[t][i], memory_order_relaxed) >= 0) return false;
    return true;
 }
 void mt_ui_set_length(const clap_plugin_t *p, int length) {
    Plugin *s = p->plugin_data;
+   MtPattern *q = pat_shown(s);
    length = length < 2 ? 2 : length > MT_STEPS ? MT_STEPS : length;
-   if (seq_length(s) == length) return;
-   for (int old = seq_length(s); old != length;) {
+   if (pat_length(q) == length) return;
+   for (int old = pat_length(q); old != length;) {
       const int to = old + (length > old ? 1 : -1);
       int src;
       const int dst = mt_grow_page(old, to, &src);
-      if (dst >= 0 && page_empty(s, dst)) {   /* 0x23cb3a: the trigs are ORed in, the locks copied */
-         const uint64_t trig = atomic_load_explicit(&s->ui.trig, memory_order_relaxed);
-         atomic_fetch_or_explicit(&s->ui.trig, (trig >> (16 * src) & 0xffff) << (16 * dst), memory_order_relaxed);
+      if (dst >= 0 && page_empty(q, dst)) {   /* 0x23cb3a: the trigs are ORed in, the locks copied */
+         const uint64_t trig = atomic_load_explicit(&q->trig, memory_order_relaxed);
+         atomic_fetch_or_explicit(&q->trig, (trig >> (16 * src) & 0xffff) << (16 * dst), memory_order_relaxed);
          for (int t = 0; t < 16; ++t)
             for (int i = 0; i < MT_LOCKS; ++i)
-               atomic_store_explicit(&s->ui.lock[16 * dst + t][i], atomic_load_explicit(&s->ui.lock[16 * src + t][i], memory_order_relaxed), memory_order_relaxed);
+               atomic_store_explicit(&q->lock[16 * dst + t][i], atomic_load_explicit(&q->lock[16 * src + t][i], memory_order_relaxed), memory_order_relaxed);
       }
-      atomic_store_explicit(&s->ui.length, (int8_t)to, memory_order_relaxed);
+      atomic_store_explicit(&q->length, (int8_t)to, memory_order_relaxed);
       old = to;
    }
    mt_ui_pattern_changed(p, "Length");
@@ -1683,22 +1818,24 @@ void mt_ui_set_length(const clap_plugin_t *p, int length) {
 /* TRACK PAGE COPY and its paste (0x236672, 0x23b892): all sixteen steps of a page, past the length too, with their trigs and
  * every lock, a trigless step's too. The paste clears the page first, so nothing of what was there stays. Only the locks
  * is the plug-in's own. */
-bool mt_ui_page_empty(const clap_plugin_t *p, int page) { return page_empty(p->plugin_data, page); }
+bool mt_ui_page_empty(const clap_plugin_t *p, int page) { return page_empty(pat_shown(p->plugin_data), page); }
 void mt_ui_copy_page(const clap_plugin_t *p, int page) {
    Plugin *s = p->plugin_data;
+   const MtPattern *q = pat_shown(s);
    s->ui.page_full = 1;
-   s->ui.page_trig = (uint16_t)(atomic_load_explicit(&s->ui.trig, memory_order_relaxed) >> (16 * page));
+   s->ui.page_trig = (uint16_t)(atomic_load_explicit(&q->trig, memory_order_relaxed) >> (16 * page));
    for (int t = 0; t < UI_PAGE; ++t)
-      for (int i = 0; i < MT_LOCKS; ++i) s->ui.page_lock[t][i] = atomic_load_explicit(&s->ui.lock[16 * page + t][i], memory_order_relaxed);
+      for (int i = 0; i < MT_LOCKS; ++i) s->ui.page_lock[t][i] = atomic_load_explicit(&q->lock[16 * page + t][i], memory_order_relaxed);
 }
 void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only) {
    Plugin *s = p->plugin_data;
+   MtPattern *q = pat_shown(s);
    if (!s->ui.page_full) return;
    for (int t = 0; t < UI_PAGE; ++t)
-      for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&s->ui.lock[16 * page + t][i], s->ui.page_lock[t][i], memory_order_relaxed);
+      for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&q->lock[16 * page + t][i], s->ui.page_lock[t][i], memory_order_relaxed);
    if (!locks_only) {
-      const uint64_t trig = atomic_load_explicit(&s->ui.trig, memory_order_relaxed) & ~(0xffffull << (16 * page));
-      atomic_store_explicit(&s->ui.trig, trig | (uint64_t)s->ui.page_trig << (16 * page), memory_order_relaxed);
+      const uint64_t trig = atomic_load_explicit(&q->trig, memory_order_relaxed) & ~(0xffffull << (16 * page));
+      atomic_store_explicit(&q->trig, trig | (uint64_t)s->ui.page_trig << (16 * page), memory_order_relaxed);
    }
    mt_ui_pattern_changed(p, locks_only ? "Paste Page Locks" : "Paste Page");
 }
@@ -1797,13 +1934,13 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    atomic_init(&s->start_note, start_of(m, 7));
    s->tempo = 120.0;
    s->rate = NATIVE;
+   s->seq_clock = SEQ_STOPPED;
    for (int i = 0; i < NPARAM; ++i) atomic_init(&s->value[i], to_bits(def_of(m, i)));
    atomic_init(&s->text_dirty, false);
    atomic_init(&s->text_due, false);
    atomic_init(&s->pattern_loaded, false);
-   atomic_init(&s->ui.trig, 0);
-   atomic_init(&s->ui.length, 16);
-   atomic_init(&s->ui.speed, 0);
+   for (int k = 0; k < UI_PATTERNS; ++k) pat_clear(&s->ui.pat[k]);
+   atomic_init(&s->ui.cur, 0);
    atomic_init(&s->ui.step, -1);
    atomic_init(&s->ui.rec, false);
    atomic_init(&s->ui.erase, false);
@@ -1830,7 +1967,6 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    for (int i = 0; i < MT_LOCKS; ++i) {
       atomic_init(&s->ui.active[i], -1);
       atomic_init(&s->ui.live[i], -1);
-      for (int t = 0; t < MT_STEPS; ++t) atomic_init(&s->ui.lock[t][i], -1);
    }
    s->plugin = (clap_plugin_t){
       .desc = &descriptors[m], .plugin_data = s, .init = plug_init, .destroy = plug_destroy,
