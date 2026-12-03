@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_17_2
+#define MTEditorView MonoTrackEditorView_0_17_5
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
@@ -296,6 +296,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    int _setup;          /* the setup window open: 0 VEL, 1 KEY, -1 none */
    int _hover;          /* the control whose value (or the size sign) is under the mouse, or -1 */
    NSMenu *_menu;       /* the size sign's, while it is open */
+   int _list, _listId, _listNow, _listRow;   /* a list open on control _list, for parameter _listId: the value shown, the line under the pointer, */
+   uint64_t _listSteps; /* or the locks of these steps, held when it opened, */
+   NSRect _listBox;     /* where it is */
    NSTextField *_field; /* a value being typed: for control _fieldCtl, parameter _fieldId, */
    int _fieldCtl, _fieldId;
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
@@ -348,7 +351,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = _list = -1;
    _keys = YES;   /* on in every new editor, never saved */
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -509,6 +512,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    for (int i = 0; i < _n; ++i)
       if (_c[i].section < S_VEL) [self drawCtl:i context:g];
    if (_pin >= 0) [self drawPin:g];
+   [self drawList];
    if (_setup < 0) return;
    const NSRect w = [self setupRect:_setup];
    if (![self needsToDrawRect:NSInsetRect(w, -6, -6)]) return;
@@ -749,7 +753,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (void)mouseMoved:(NSEvent *)e {
    _scrollTouch = NO;   /* no finger scrolls while the pointer moves: no hold is left on if its end never came */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
-   else [self hoverAt:e];
+   else if (_list >= 0) {
+      const int k = [self listRowAt:[self convertPoint:e.locationInWindow fromView:nil]];
+      if (k != _listRow) { _listRow = k; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
+   } else [self hoverAt:e];
 }
 - (void)mouseExited:(NSEvent *)e {
    (void)e;
@@ -802,6 +809,61 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self.window makeFirstResponder:f];
    if ([f.currentEditor isKindOfClass:NSTextView.class]) ((NSTextView *)f.currentEditor).insertionPointColor = C(VALUE, 1);
 }
+/* ---- picking a value from a list -------------------------------------------- */
+
+/* The LFOs' TRIG and WAVE: a double-click on the value lists every one, the one shown ticked and where the value was. Drawn here,
+ * not a menu: a menu jumps to the line a key starts, and the trigs' keys are letters. */
+static const CGFloat kListRow = 18;
+- (BOOL)listed:(int)ident { return ident >= P_LFO && ident < P_LEVEL && ((ident - P_LFO) % 8 == 2 || (ident - P_LFO) % 8 == 3); }
+- (void)openList:(int)i {
+   const Ctl *c = &_c[i];
+   _list = i;
+   _listId = [self paramOf:c];
+   _listSteps = [self heldSteps];
+   _listNow = _listRow = (int)lrint([self turns:_listId] ? [self sounding:_listId] : [self shown:_listId]);
+   [self endScroll];
+   const int n = (int)_info[_listId].max_value + 1;
+   const CGFloat y = NSMinY([self valueBox:c]) - _listNow * kListRow;
+   _listBox = NSMakeRect(NSMidX(c->r) - 32, fmin(fmax(y, 4), MT_GUI_H - 4 - n * kListRow), 64, n * kListRow);
+   [self setHover:-1];
+   [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
+}
+- (void)closeList {
+   if (_list < 0) return;
+   _list = -1;
+   [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
+}
+/* The lit line one up or down, from the value shown when none is; it stops at the ends. */
+- (void)listBy:(int)by {
+   const int last = (int)(_listBox.size.height / kListRow) - 1;
+   _listRow = _listRow < 0 ? _listNow : _listRow + by < 0 ? 0 : _listRow + by > last ? last : _listRow + by;
+   [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
+}
+- (int)listRowAt:(NSPoint)pt { return NSPointInRect(pt, _listBox) ? (int)((pt.y - _listBox.origin.y) / kListRow) : -1; }
+/* As a typed value: the held steps' lock, recorded, or the knob's. */
+- (void)pick:(int)k {
+   [self closeList];
+   if (_listSteps) [self lock:_listId steps:_listSteps value:k];
+   else if ([self turns:_listId]) mt_ui_rec_turn(_p, _listId, k);
+   else mt_ui_set(_p, _listId, k);
+}
+- (void)drawList {
+   if (_list < 0 || ![self needsToDrawRect:NSInsetRect(_listBox, -6, -6)]) return;
+   const NSRect frame = NSInsetRect(_listBox, -2, -2);
+   fillRound(NSOffsetRect(NSInsetRect(frame, -2, -2), 0, 3), 8, C(DARK, 0.7));   /* a shadow, so it reads as on top */
+   fillRound(frame, 6, C(PANEL, 1));
+   strokeRound(frame, 6, 1, C(MUTED, 1));
+   for (int k = 0; k * kListRow < _listBox.size.height; ++k) {
+      const NSRect row = NSMakeRect(_listBox.origin.x, _listBox.origin.y + k * kListRow, _listBox.size.width, kListRow);
+      if (k == _listRow) fillRound(NSInsetRect(row, 1, 1), 4, C(VALUE, 1));
+      NSColor *color = k == _listRow ? C(DARK, 1) : C(TEXT, k == _listNow ? 1 : 0.7);
+      char t[CLAP_NAME_SIZE];
+      _params->value_to_text(_p, (clap_id)_listId, k, t, sizeof t);
+      drawText(t, NSMakeRect(row.origin.x + 8, row.origin.y + 2, row.size.width - 8, 14), 11, NSFontWeightSemibold, color, NSTextAlignmentCenter);
+      if (k == _listNow) drawText("\u2713", NSMakeRect(row.origin.x + 4, row.origin.y + 2, 12, 14), 10, NSFontWeightSemibold, color, NSTextAlignmentLeft);
+   }
+}
+
 /* how: 0 drops the text (Esc); 1 takes it, or beeps and stays open when it reads as no
  * value (Enter, Tab); 2 takes it if it reads (the field left any other way). */
 - (void)closeField:(int)how {
@@ -1360,13 +1422,23 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_escape) [NSEvent removeMonitor:_escape];
    _escape = nil;
 }
-/* Esc puts back a pin being dragged, else closes a setup window, else lets go of latched trigs, else of a selected page, else closes the editor. A monitor sees it whatever has the window's keys,
+/* Up, Down and Return move in a list and pick from it. Esc closes a list, else puts back a pin being dragged, else closes a setup window, else lets go of latched trigs, else of a selected page, else closes the editor. A monitor sees it whatever has the window's keys,
  * so it works with KEYBOARD CAPTURE off; every other key, and Esc in a text field, passes by. */
 - (NSEvent *)escape:(NSEvent *)e {
    const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
+   if (_list >= 0 && !(e.modifierFlags & mods) && self.window && e.window == self.window) {   /* a list's keys: Up, Down, Return or Enter */
+      const int by = e.keyCode == 126 ? -1 : e.keyCode == 125 ? 1 : 0;
+      if (by) { [self listBy:by]; return nil; }
+      if (e.keyCode == 36 || e.keyCode == 76) {
+         if (e.isARepeat) return nil;
+         if (_listRow >= 0) [self pick:_listRow]; else [self closeList];
+         return nil;
+      }
+   }
    if (e.keyCode != 53 || e.modifierFlags & mods || !self.window || e.window != self.window) return e;
    if (_field || [self.window.firstResponder isKindOfClass:NSText.class]) return e;
    if (e.isARepeat) return nil;   /* one press does one thing */
+   if (_list >= 0) { [self closeList]; return nil; }
    if (_pin >= 0) { [self endPin:NO]; return nil; }
    if (_setup >= 0) { [self showSetup:-1]; return nil; }
    if (_heldLatch) { _heldLatch = 0; return nil; }
@@ -1403,6 +1475,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 /* The window is going away: no trig stays held and no gesture stays open. */
 - (void)closeEditing {
    [self lockPending];
+   [self closeList];
    [_menu cancelTrackingWithoutAnimation];
    [self closeField:2];
    [self endPin:NO];
@@ -1484,6 +1557,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_scrollId >= 0 && _scrollRec && ![self recording]) { [self endScroll]; _scrollDead = YES; }
    if (_pin >= 0 && h != _dragHeld) [self endPin:YES];
    if (h != _scrollHeld) { [self endScroll]; _scrollDead = YES; }
+   if (_list >= 0 && _listSteps && !h) [self closeList];   /* a list opened for held trigs goes with the last of them */
 }
 
 /* ---- the pin: an LFO's PAGE and DEST, dragged from its tab onto a knob ------------------ */
@@ -1575,6 +1649,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 /* A state loaded meanwhile stays as it is: what a pin would put back is the old one's. */
 - (void)loaded {
    _pendId = -1;   /* a click before the state came was on another pattern */
+   [self closeList];
    if (_pin >= 0) [self letGoPin];
 }
 /* A right-click on a pin takes it without a button held. The next one puts it back, anywhere, or takes another pin instead. */
@@ -1743,6 +1818,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)rightMouseDown:(NSEvent *)e {
    [self selectWindow];
+   if (_list >= 0) { [self closeList]; return; }
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    const int i = [self hit:pt];
    if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];
@@ -1755,6 +1831,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)mouseDown:(NSEvent *)e {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   if (_list >= 0) {   /* a click on a line picks it, anywhere else closes the list */
+      const int k = [self listRowAt:pt];
+      if (k >= 0) [self pick:k]; else [self closeList];
+      return;
+   }
    if (_pendId >= 0) {   /* the second click on the value types it instead */
       if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:&_c[_pendCtl]])) _pendId = -1;
       else [self lockPending];
@@ -1827,7 +1908,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (mt_ui_unused(_p, ident)) return;
       [self endScroll];
       const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
-      if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { [self openField:i]; return; }
+      if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) [self openList:i]; else [self openField:i]; return; }   /* the editor may be gone */
       if (e.clickCount == 2 && !lockEdit) {
          if (rec) mt_ui_rec_turn(_p, ident, _info[ident].default_value);
          else mt_ui_set(_p, ident, _info[ident].default_value);
@@ -1934,6 +2015,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    return _scrollFlip ? -dy : dy;
 }
 - (void)scrollWheel:(NSEvent *)e {
+   if (_list >= 0) return;   /* the knob under it stays */
    [self lockPending];
    const double px = [self scrolled:e];
    _scrollTouch = (e.phase & (NSEventPhaseBegan | NSEventPhaseStationary | NSEventPhaseChanged)) != 0;

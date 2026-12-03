@@ -268,6 +268,12 @@ static void mouse(NSEventType t, CGFloat x, CGFloat y, NSEventModifierFlags m, i
 }
 static void click(CGFloat x, CGFloat y) { mouse(NSEventTypeLeftMouseDown, x, y, 0, 1); mouse(NSEventTypeLeftMouseUp, x, y, 0, 1); pump(); }
 static void dbl(CGFloat x, CGFloat y) { click(x, y); mouse(NSEventTypeLeftMouseDown, x, y, 0, 2); mouse(NSEventTypeLeftMouseUp, x, y, 0, 2); pump(); }
+/* A list open in the editor (an LFO's TRIG or WAVE): the control it is on, or -1; where it is; the line lit and the one ticked; a click on line k. */
+static int listOn(void) { return [[V valueForKey:@"_list"] intValue]; }
+static NSRect listBox(void) { return [[V valueForKey:@"_listBox"] rectValue]; }
+static int listRow(void) { return [[V valueForKey:@"_listRow"] intValue]; }
+static int listNow(void) { return [[V valueForKey:@"_listNow"] intValue]; }
+static void pickLine(int k) { const NSRect b = listBox(); click(NSMidX(b), NSMinY(b) + 18 * k + 9); }
 static void right(CGFloat x, CGFloat y) { mouse(NSEventTypeRightMouseDown, x, y, 0, 1); mouse(NSEventTypeRightMouseUp, x, y, 0, 1); pump(); }
 static void key(NSEventType t, unsigned short code) {
    NSEvent *e = [NSEvent keyEventWithType:t location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:code];
@@ -1418,9 +1424,105 @@ int main(int argc, char **argv) {
       /* the other forms: names (LFO lists, DEST by its PAGE), ratios, Hz, BEND's ranges, KIT ASSIGN's ADD */
       click(976 + 15, 30);   /* LFO1 */
       const double lfo[4] = {val(P_LFO), val(P_LFO + 1), val(P_LFO + 3), val(P_SYN)};
+      /* TRIG and WAVE list every value, in the editor: the one shown ticked and where the value was; a pick is one change */
+      begins = ends = 0;
       dbl(kx(4, 3), vy(3));
-      type("rnd", enter);
-      CHECK(val(P_LFO + 3) == 10, "LFO1 WAVE typed rnd: %g", val(P_LFO + 3));
+      CHECK(listOn() >= 0 && !field() && listBox().size.height == 11 * 18 && NSMinY(listBox()) + 18 * lfo[2] == vy(3) - 8 && listNow() == lfo[2] && listRow() == lfo[2],
+            "WAVE's list: %d, %g lines from %g, at %d", listOn(), listBox().size.height / 18, NSMinY(listBox()), listNow());
+      pickLine(10);
+      flush();
+      CHECK(listOn() == -1 && val(P_LFO + 3) == 10 && begins == 2 && ends == 2, "LFO1 WAVE picked RND: %g, %d gestures", val(P_LFO + 3), begins);   /* the first click's is empty */
+      dbl(kx(4, 3), vy(3));
+      CHECK(listNow() == 10 && NSMinY(listBox()) == 4, "WAVE's list at RND, kept in the window: from %g", NSMinY(listBox()));
+      move(NSMidX(listBox()), NSMinY(listBox()) + 18 * 2 + 9);
+      CHECK(listRow() == 2, "the line under the pointer: %d", listRow());
+      shot(dir, "33_list");
+      move(4, 300);
+      CHECK(listRow() == -1 && listOn() >= 0, "the pointer away from it: %d", listRow());
+      scroll(kx(4, 3), ky(3), -200, 0, 0, NO);
+      CHECK(listOn() >= 0 && val(P_LFO + 3) == 10, "a scroll moved WAVE under the list: %g", val(P_LFO + 3));
+      {   /* Esc closes it, and only it */
+         NSEvent *const escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                                characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+         click(4, 300);
+         right(padx(6), PADY);
+         dbl(kx(4, 3), vy(3));
+         CHECK(listOn() >= 0 && ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape], "Esc passed the list by");
+         pump();
+         CHECK(listOn() == -1 && val(P_LFO + 3) == 10 && lockv(6, P_LFO + 3) == -1, "Esc: %d, WAVE %g", listOn(), val(P_LFO + 3));
+         CHECK(![V performSelector:NSSelectorFromString(@"escape:") withObject:escape] && lockv(6, P_LFO + 3) == -1, "Esc after it");
+         pump();
+      }
+      const uint64_t listTrigs = trigs();
+      dbl(kx(4, 3), vy(3));
+      click(padx(0), PADY);   /* a click elsewhere closes it, and does nothing more */
+      CHECK(listOn() == -1 && trigs() == listTrigs && val(P_LFO + 3) == 10, "a click elsewhere: %d, trigs %llx", listOn(), (unsigned long long)trigs());
+      dbl(kx(4, 3), vy(3));
+      right(padx(0), PADY);   /* a right-click too */
+      CHECK(listOn() == -1 && lockv(0, P_LFO + 3) == -1, "a right-click: %d", listOn());
+      dbl(kx(4, 3), vy(3));   /* drawn, its line under the pointer lit; gone with a load or the window */
+      const NSRect listWas = listBox();
+      int lineLit[3], lineAfter[3];
+      pixel(NSMinX(listWas) + 4, NSMinY(listWas) + 18 * listRow() + 9, lineLit);
+      {
+         Buf b = save();
+         clap_istream_t is = {&b, r};
+         CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is) && listOn() == -1, "a load left the list: %d", listOn());
+      }
+      pump();
+      pixel(NSMinX(listWas) + 4, NSMinY(listWas) + 18 * 10 + 9, lineAfter);
+      CHECK(lineLit[0] > 150 && lineAfter[0] < 100, "the list's lit line: %d, then %d", lineLit[0], lineAfter[0]);
+      dbl(kx(4, 3), vy(3));
+      CHECK(gui->hide(P) && listOn() == -1 && gui->show(P), "closing left the list: %d", listOn());
+      dbl(kx(4, 2), vy(2));
+      CHECK(listBox().size.height == 5 * 18, "TRIG's list: %g lines", listBox().size.height / 18);
+      pickLine(2);
+      CHECK(val(P_LFO + 2) == 2, "TRIG picked HOLD: %g", val(P_LFO + 2));
+      /* Up and Down move the lit line, from the value shown and no further than the ends; Return or Enter picks it; other keys pass by */
+      NSEvent *(^keyIn)(unsigned short, NSEventModifierFlags) = ^NSEvent *(unsigned short code, NSEventModifierFlags m) {
+         NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:m timestamp:0 windowNumber:W.windowNumber context:nil
+                                     characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
+         NSEvent *back = [V performSelector:NSSelectorFromString(@"escape:") withObject:k];
+         pump();
+         return back;
+      };
+      dbl(kx(4, 2), vy(2));   /* TRIG at HOLD */
+      CHECK(!keyIn(125, 0) && listRow() == 3 && !keyIn(125, 0) && listRow() == 4 && !keyIn(125, 0) && listRow() == 4, "Down: %d", listRow());
+      CHECK(!keyIn(126, 0) && listRow() == 3 && val(P_LFO + 2) == 2 && listOn() >= 0, "Up: %d", listRow());
+      CHECK(keyIn(125, NSEventModifierFlagCommand) && keyIn(14, 0) && listRow() == 3 && listOn() >= 0, "Cmd-Down or E moved it: %d", listRow());
+      CHECK(!keyIn(36, 0) && listOn() == -1 && val(P_LFO + 2) == 3, "Return: %d, TRIG %g", listOn(), val(P_LFO + 2));
+      CHECK(keyIn(125, 0) && keyIn(36, 0) && val(P_LFO + 2) == 3, "Down or Return with no list was taken");
+      dbl(kx(4, 2), vy(2));
+      move(4, 300);   /* the pointer away: nothing lit, and Down starts from the value */
+      CHECK(listRow() == -1 && !keyIn(125, 0) && listRow() == 3, "from away: %d", listRow());
+      for (int k = 0; k < 6; ++k) keyIn(126, 0);
+      CHECK(listRow() == 0 && !keyIn(76, 0) && listOn() == -1 && val(P_LFO + 2) == 0, "Enter at the top: TRIG %g", val(P_LFO + 2));
+      right(padx(7), PADY);   /* Return with nothing lit picks nothing: no lock, no change */
+      dbl(kx(4, 2), vy(2));
+      move(4, 300);
+      flush();
+      begins = ends = 0;
+      const int returnSteps = undoSteps;
+      CHECK(!keyIn(36, 0) && listOn() == -1 && val(P_LFO + 2) == 0 && lockv(7, P_LFO + 2) == -1 && !begins && undoSteps == returnSteps,
+            "Return with nothing lit: %d, %g, lock %d, %d gestures, %d steps", listOn(), val(P_LFO + 2), lockv(7, P_LFO + 2), begins, undoSteps - returnSteps);
+      right(padx(7), PADY);
+      dbl(kx(4, 1), vy(1));   /* the other lists still type */
+      CHECK(field() && listOn() == -1, "DEST opens a field");
+      type("", esc);
+      /* with a step held: that step's lock, one undo step, and the kit value stays */
+      right(padx(3), PADY);
+      const int listSteps0 = undoSteps;
+      dbl(kx(4, 3), vy(3));
+      pickLine(4);
+      CHECK(lockv(3, P_LFO + 3) == 4 && val(P_LFO + 3) == 10 && undoSteps == listSteps0 + 1 && !strcmp(undoName, "Lock LFO1 WAVE") && !undoOpen,
+            "WAVE picked on a held step: lock %d, kit %g, %d steps, %s", lockv(3, P_LFO + 3), val(P_LFO + 3), undoSteps - listSteps0, undoName);
+      dbl(kx(4, 3), vy(3));
+      CHECK(listNow() == 4 && undoSteps == listSteps0 + 1, "the held step's list at %d", listNow());
+      click(4, 300);
+      click(kx(4, 3), ky(3));
+      right(padx(3), PADY);
+      CHECK(lockv(3, P_LFO + 3) == -1, "unlocked");
+      setp(P_LFO + 2, 0);
       dbl(kx(4, 0), vy(0));
       type("AMP", enter);
       dbl(kx(4, 1), vy(1));
@@ -1551,6 +1653,41 @@ int main(int argc, char **argv) {
       later(gap);
       pump();
       CHECK(lockv(5, pan) == -1 && trigs() == trigs0, "D after a click on the value: lock %d", lockv(5, pan));
+      /* a list with a key held: its step's lock, and the key stays held; other keys work as ever and move nothing in the list */
+      key(NSEventTypeKeyDown, 22);
+      dbl(kx(4, 3), vy(3));
+      const int listAt = listRow();
+      key(NSEventTypeKeyDown, 14);   /* E, a line's first letter */
+      key(NSEventTypeKeyUp, 14);
+      pump();
+      CHECK(listOn() >= 0 && listRow() == listAt && trigs() == (trigs0 ^ 1ull << 10), "a key in the list: %d, line %d, trigs %llx", listOn(), listRow(), (unsigned long long)trigs());
+      tap(14);
+      pickLine(6);
+      click(kx(4, 2), ky(2));   /* the key still holds step 6 */
+      key(NSEventTypeKeyUp, 22);
+      pump();
+      CHECK(lockv(5, P_LFO + 3) == 6 && lockv(5, P_LFO + 2) >= 0 && trigs() == trigs0, "a list with a key held: WAVE %d, TRIG %d", lockv(5, P_LFO + 3), lockv(5, P_LFO + 2));
+      right(padx(5), PADY);
+      click(kx(4, 3), ky(3));
+      click(kx(4, 2), ky(2));
+      right(padx(5), PADY);
+      CHECK(lockv(5, P_LFO + 3) == -1 && lockv(5, P_LFO + 2) == -1, "unlocked");
+      /* a list opened with keys holding trigs goes when all of them are let go; one opened with none held stays */
+      key(NSEventTypeKeyDown, 22);
+      key(NSEventTypeKeyDown, 26);   /* pad 7 */
+      dbl(kx(4, 3), vy(3));
+      key(NSEventTypeKeyUp, 22);
+      pump();
+      CHECK(listOn() >= 0, "one key of two let go closed the list");
+      key(NSEventTypeKeyUp, 26);
+      pump();
+      CHECK(listOn() == -1 && lockv(5, P_LFO + 3) == -1 && lockv(6, P_LFO + 3) == -1 && trigs() == trigs0, "all keys let go: %d", listOn());
+      dbl(kx(4, 3), vy(3));
+      tap(22);
+      CHECK(listOn() >= 0 && trigs() == (trigs0 ^ 1ull << 5), "a tap closed a list opened with no trig held: %d", listOn());
+      tap(22);
+      click(4, 300);
+      CHECK(listOn() == -1 && trigs() == trigs0, "closed");
       dbl(kx(1, 6), vy(6));
       CHECK(W.firstResponder == field().currentEditor, "the field has the keys under capture");
       type("1", enter);   /* the key that is pad 1 */
@@ -4483,6 +4620,11 @@ int main(int argc, char **argv) {
       atomic_store(&ui->lock[4][MULT], -1);
       type(sx, sy, "32", "1/4");   /* MULT still sounds at 8X, so it needs no lock */
       CHECK(heard(4, SPD) == 64 && heard(4, MULT) == -1, "MULT as it sounds: %d %d", heard(4, SPD), heard(4, MULT));
+      /* a list's pick, as a typed value */
+      clean();
+      dbl(kx(4, 3), 52 + 87);   /* before step 4's middle */
+      pickLine(10);
+      CHECK(heard(4, P_LFO + 3) == 10 && val(P_LFO + 3) == 0, "WAVE picked while recording: %d, %g", heard(4, P_LFO + 3), val(P_LFO + 3));
       /* what is not lockable stays the host's */
       clean();
       mouse(DOWN, 1250, 36, 0, 1); mouse(DRAG, 1230, 36, 0, 1); mouse(UP, 1230, 36, 0, 1);

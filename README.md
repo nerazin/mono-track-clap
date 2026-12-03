@@ -170,10 +170,13 @@ On a knob, the needle is the stored value. An amber arc goes to a lock sounding
 now, and a violet arc shows what the host's modulation adds.
 
 A knob's or slider's value lights up under the pointer. Double-click it to type
-a new value, in any form the knob reads: a number, a name (RND, AMP, VOL, 1OCT),
+a new value, in any form the knob reads: a number, a name (AMP, VOL, 1OCT),
 a ratio (3/2, 1/8), Hz, on SPD and DTIM a length (1/4, 1/8T, 250 ms), or any unit the knob shows (8 Hz, −20 dB, 2:1, +2 oct). Enter or a click elsewhere takes it, Esc drops it, and
 text that reads as no value beeps and stays. While a step is held, the typed
-value is that step's lock. A double-click elsewhere on a knob resets it.
+value is that step's lock. On an LFO's TRIG and WAVE the double-click opens a list of every value instead, the one shown ticked and where the
+value was: a click on a line sets it, or locks it, as a typed value is; Up and Down move the lit line and Return or Enter picks it; Esc or a
+click elsewhere closes it. Opened for held trigs, it goes when the last of them is let go. It is drawn in the editor, not a menu, so other
+keys never move it, and a trig held by its key stays held while you choose. A double-click elsewhere on a knob resets it.
 
 A scroll turns the knob, slider or LEN under the pointer. Up, by a wheel or two fingers, is clockwise and more, whatever macOS's
 natural scrolling is set to. A tool that inverts the wheel by itself may turn it round.
