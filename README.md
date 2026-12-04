@@ -94,6 +94,7 @@ uncommitted changes.
 While its window has the focus, the editor has a thin light frame, and Esc is the editor's. The letters on the trigs and on REC, ERASE and
 CLR LOCKS, and KEYBOARD CAPTURE's ON, are bright only while a key would really reach the editor. With capture on and the focus elsewhere, ON is filled grey, still plainly on.
 A button's name above it (POLY, KEYBOARD CAPTURE, VEL, KEY, HPF, LPF) is only its name: a click on it does nothing, only one on the box presses it.
+A knob is only as tall as its dial: a drag, a scroll or a click on its name or on its value line does nothing, and a double-click on the value types it.
 
 The window resizes from 0.5x to 2x, keeping its shape, by any edge or corner: an edge follows the pointer,
 a corner goes as near to it as the shape allows, and the edges that are not dragged stay where they are. With ⌥ it grows and
@@ -147,7 +148,7 @@ so there is a dot for each of them. The newest voice's dot is the largest and is
 The ring follows the newest voice. Once every key is up, only the newest voice's dot is
 left, though released voices keep sounding through their release.
 
-The ring in an LFO tab's top-left corner is the LFO's pin. Drag it onto a knob to make that knob
+The ring in an LFO tab's top-left corner is the LFO's pin. Drag it onto a knob's dial to make that knob
 the LFO's destination; it sets PAGE and DEST. The pointer is an open hand over the ring and a closed
 hand while it holds the pin.
 - While you drag, the knob under the pin is already the destination, so you hear it. Dropping
@@ -178,9 +179,9 @@ text that reads as no value beeps and stays. While a step is held, the typed
 value is that step's lock. On an LFO's TRIG and WAVE the double-click opens a list of every value instead, the one shown ticked and where the
 value was: a click on a line sets it, or locks it, as a typed value is; Up and Down move the lit line and Return or Enter picks it; Esc or a
 click elsewhere closes it. Opened for held trigs, it goes when the last of them is let go. It is drawn in the editor, not a menu, so other
-keys never move it, and a trig held by its key stays held while you choose. A double-click elsewhere on a knob resets it.
+keys never move it, and a trig held by its key stays held while you choose. A double-click on a knob's dial resets it.
 
-A scroll turns the knob, slider or LEN under the pointer. Up, by a wheel or two fingers, is clockwise and more, whatever macOS's
+A scroll turns the knob (on its dial), slider or LEN under the pointer. Up, by a wheel or two fingers, is clockwise and more, whatever macOS's
 natural scrolling is set to. A tool that inverts the wheel by itself may turn it round.
 
 **Trigs** run on the host's transport, one per sixteenth note at 1X, and follow
@@ -193,7 +194,7 @@ filter envelope and the LFOs, and ends locks.
 | Press and hold it | See its locks without changing it |
 | Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release, or press Esc to release all of them. Closing the window releases them too. |
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
-| Click a knob while holding | Lock it at its value, or remove its lock. A click on its value does so a moment later, after the time a double-click may take, since a double-click there types the lock instead and leaves the lock as it was. |
+| Click a knob's dial while holding | Lock it at its value, or remove its lock. A click on its value does nothing, so a double-click there types the lock and leaves the lock as it was. |
 | **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS**, or the `D` key | Remove all locks from the held steps |
 | **REC**, or the `A` key | Live recording: see below. A press turns it on or off. Held down for longer than 0.25 s, it is on only until it is let go. |
@@ -729,7 +730,7 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The patterns were tried in Bitwig by moving PATTERN: stopped, while playing with PATTERN AT ONCE off and on, and with a stop and
-  a jump while a change waited, the editor following each time. The editor's grid (0.20.0) was tried by hand there too.
+  a jump while a change waited, the editor following each time. The editor's grid (0.20.0) was tried by hand there too, and so were knobs that turn only on their dial (0.20.1).
   A project saved with several patterns, and PATTERN's automation and modulation there, were not tried.
 - The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
@@ -790,7 +791,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
+opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

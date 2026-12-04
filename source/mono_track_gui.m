@@ -35,12 +35,13 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_20_0
+#define MTEditorView MonoTrackEditorView_0_20_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7 };
 static const CGFloat kCellW = 28, kCellH = 22;   /* the grid's cells */
+static const CGFloat kDial = 22;   /* a knob's dial, up and down from its centre: the ring of 17, a lock's ring 4 out, 2 wide */
 static void patternName(int k, char t[4]) { snprintf(t, 4, "%c%02d", 'A' + k / 16, k % 16 + 1); }
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
 
@@ -309,10 +310,6 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
    int _dragCtl, _dragId;
-   int _pendCtl, _pendId, _pendValue;    /* a click on a held step's value: the lock it toggles to (-1 none) on parameter _pendId, */
-   uint64_t _pendSteps;                  /* on these steps, held when it came, */
-   NSTimeInterval _pendAt;               /* once no double-click can come, which types it instead */
-   BOOL _dragOnValue;                    /* the press was on the value */
    BOOL _dragMoved, _dragGesture, _dragRec, _scrollIsLock, _scrollRec, _scrollDead, _scrollTouch, _scrollFlip;
    int _recValue;                        /* what a knob turned while recording locked last */
    unsigned _dragHeld, _scrollHeld;      /* the trigs held when this twist began */
@@ -356,7 +353,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = _list = _gridHover = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = -1;
    _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -819,9 +816,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    return c->kind == C_SLIDER ? b : NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height);
 }
 - (int)valueHit:(NSPoint)pt {
-   const int i = [self hit:pt];
-   if (i < 0 || (_c[i].kind != C_KNOB && _c[i].kind != C_SLIDER) || mt_ui_unused(_p, [self paramOf:&_c[i]])) return -1;
-   return NSPointInRect(pt, [self valueArea:&_c[i]]) ? i : -1;
+   for (int i = 0; i < _n; ++i)
+      if ((_c[i].kind == C_KNOB || _c[i].kind == C_SLIDER) && [self reaches:&_c[i]] && !mt_ui_unused(_p, [self paramOf:&_c[i]])
+          && NSPointInRect(pt, [self valueArea:&_c[i]])) return i;
+   return -1;
 }
 - (void)setHover:(int)i {
    if (_field) i = -1;
@@ -908,6 +906,7 @@ static const CGFloat kListRow = 18;
    _list = i;
    _listId = [self paramOf:c];
    _listSteps = [self heldSteps];
+   _edited |= [self held];   /* a key let go while choosing is no tap */
    _listNow = _listRow = (int)lrint([self turns:_listId] ? [self sounding:_listId] : [self shown:_listId]);
    [self endScroll];
    const int n = (int)_info[_listId].max_value + 1;
@@ -1003,9 +1002,11 @@ static const CGFloat kListRow = 18;
 
 - (BOOL)switchOn:(const Ctl *)c { return c->kind == C_KEYS ? _keys : [self base:c->id] >= 0.5; }
 /* What a click on a control presses. A button drawn under its name is its box alone: the name is never part of it (the user,
- * 2026-12-03, for every button to come too). The drawing takes its box from here as well. */
+ * 2026-12-03, for every button to come too). The drawing takes its box from here as well. A knob is its dial's rows alone,
+ * the ring a lock adds included: its name and its value line never turn it (the user, 2026-12-04, for every knob to come too). */
 - (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_PATTERN || c->kind == C_KEYS || (c->kind == C_SWITCH && c->section != 1); }
 - (NSRect)boxOf:(const Ctl *)c {
+   if (c->kind == C_KNOB) return NSMakeRect(c->r.origin.x, c->r.origin.y + 50 - kDial, c->r.size.width, 2 * kDial);
    if (![self titled:c]) return c->r;
    return NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
 }
@@ -1504,7 +1505,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil && !(_scrollRec && _scrollTouch)) [self endScroll];
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
    if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
-   if (_pendId >= 0 && CACurrentMediaTime() >= _pendAt) [self lockPending];
    if (CACurrentMediaTime() > _settingsAt) { _settingsAt = CACurrentMediaTime() + kSettingsPause; followSettings(); }
    [self checkHolds];
    if (![self armed]) _erasing = 0;
@@ -1611,7 +1611,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 
 /* The window is going away: no trig stays held and no gesture stays open. */
 - (void)closeEditing {
-   [self lockPending];
    [self closeList];
    [_menu cancelTrackingWithoutAnimation];
    [self closeField:2];
@@ -1786,7 +1785,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 /* A state loaded meanwhile stays as it is: what a pin would put back is the old one's. */
 - (void)loaded {
-   _pendId = -1;   /* a click before the state came was on another pattern */
    [self closeList];
    if (_pin >= 0) [self letGoPin];
 }
@@ -1834,11 +1832,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 
 /* ---- editing --------------------------------------------------------------------- */
 
+- (BOOL)reaches:(const Ctl *)c {
+   if (c->kind == C_TITLE || ![self visible:c]) return NO;
+   if (_setup >= 0 && c->section < S_VEL && c->kind != C_SETUP && c->kind != C_PATTERN) return NO;   /* an open window takes the mouse */
+   return !((c->kind >= C_COPY && c->kind <= C_PASTE) || (c->kind >= C_PCOPY && c->kind <= C_PLOCKS)) || [self copyButtonShown:c];
+}
 - (int)hit:(NSPoint)pt {
    for (int i = 0; i < _n; ++i) {
-      if (_c[i].kind == C_TITLE || ![self visible:&_c[i]]) continue;
-      if (_setup >= 0 && _c[i].section < S_VEL && _c[i].kind != C_SETUP && _c[i].kind != C_PATTERN) continue;   /* an open window takes the mouse */
-      if (((_c[i].kind >= C_COPY && _c[i].kind <= C_PASTE) || (_c[i].kind >= C_PCOPY && _c[i].kind <= C_PLOCKS)) && ![self copyButtonShown:&_c[i]]) continue;
+      if (![self reaches:&_c[i]]) continue;
       if (_c[i].kind == C_PAD) {
          const NSPoint o = NSMakePoint(NSMidX(_c[i].r), _c[i].r.origin.y + 49);
          if (pt.x >= _c[i].r.origin.x && pt.x < NSMaxX(_c[i].r) && pt.y >= _c[i].r.origin.y && hypot(pt.x - o.x, fmax(0, pt.y - o.y)) <= 24) return i;
@@ -1873,13 +1874,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)clearLock:(int)ident {
    _edited |= [self held];
    [self lock:ident steps:[self heldSteps] value:-1];
-}
-/* A click's toggle that waited for a double-click: done before anything else is. */
-- (void)lockPending {
-   if (_pendId < 0) return;
-   const int ident = _pendId;
-   _pendId = -1;
-   [self lock:ident steps:_pendSteps value:_pendValue];
 }
 /* Whether a knob moved now records: the kit's lockable ones do. */
 - (BOOL)turns:(int)ident { return ident < UI_LOCKS && ![self held] && [self recording]; }
@@ -1977,15 +1971,12 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (k >= 0) [self pick:k]; else [self closeList];
       return;
    }
-   if (_pendId >= 0) {   /* the second click on the value types it instead */
-      if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:&_c[_pendCtl]])) _pendId = -1;
-      else [self lockPending];
-   }
    if (e.clickCount > 1 && _pinPressed) return;
    _pinPressed = NO;
    if (_pinLoose) { [self pressPin:e at:pt]; return; }
    [self closeField:2];   /* a click elsewhere takes what was typed */
-   const int i = [self hit:pt];
+   int i = [self hit:pt];
+   if (i < 0) i = [self valueHit:pt];   /* a knob's value line: a double-click types it, nothing turns it */
    if (_setup >= 0 && i < 0 && !NSPointInRect(pt, [self setupRect:_setup])) { [self showSetup:-1]; return; }   /* a click outside closes it */
    if (i < 0) return;
    const Ctl *c = &_c[i];
@@ -2069,13 +2060,13 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self endScroll];
       const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
       if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) [self openList:i]; else [self openField:i]; return; }   /* the editor may be gone */
+      if (!NSPointInRect(pt, [self boxOf:c])) return;
       if (e.clickCount == 2 && !lockEdit) {
          if (rec) mt_ui_rec_turn(_p, ident, _info[ident].default_value);
          else mt_ui_set(_p, ident, _info[ident].default_value);
          return;
       }
       _dragValue = rec ? [self take:ident] : [self shown:ident];
-      _dragOnValue = NSPointInRect(pt, [self valueArea:c]);
       _dragCtl = i;
       _dragId = ident;
       _dragHeld = [self held];
@@ -2143,15 +2134,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       else if (!_dragMoved) {   /* click a knob while holding a trig: the unit's lock / unlock */
          const int x = [self heldLock:_dragId] >= 0 ? -1 : (int)lrint([self clampTo:_dragId value:[self base:_dragId]]);
          _edited |= [self held];
-         if (!_dragOnValue) [self lock:_dragId steps:[self heldSteps] value:x];
-         else {   /* on its value, a double-click may follow and type it */
-            [self lockPending];
-            _pendCtl = _dragCtl;
-            _pendId = _dragId;
-            _pendValue = x;
-            _pendSteps = [self heldSteps];
-            _pendAt = CACurrentMediaTime() + NSEvent.doubleClickInterval;
-         }
+         [self lock:_dragId steps:[self heldSteps] value:x];
       }
    }
    _dragCtl = _dragId = -1;
@@ -2176,7 +2159,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)scrollWheel:(NSEvent *)e {
    if (_list >= 0) return;   /* the knob under it stays */
-   [self lockPending];
    const double px = [self scrolled:e];
    _scrollTouch = (e.phase & (NSEventPhaseBegan | NSEventPhaseStationary | NSEventPhaseChanged)) != 0;
    if (_pin >= 0) return;
@@ -2235,7 +2217,6 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const int k = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption) ? -1 : [self padForKey:e];
    if (k < 0) { [super keyDown:e]; return; }   /* every other key stays the host's */
    if (e.isARepeat) return;
-   [self lockPending];
    if (k < UI_PAGE) {
       _heldKey |= 1u << k;
       [self padDown:k];

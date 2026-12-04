@@ -487,6 +487,7 @@ static const struct { const char *name; int shares; } parts[] = {
    {"pages", 1},
    {"patterns", 1},
    {"titles", 1},
+   {"knobs", 1},
    {"recording", 1},
    {"keys", 1},
    {"no undo", 1},
@@ -1576,7 +1577,8 @@ int main(int argc, char **argv) {
       click(kx(1, 6), ky(6));   /* the unit's unlock */
       right(padx(3), PADY);
       CHECK(lockv(3, pan) == -1, "unlocked");
-      /* a double-click on a held step's value types it, and its first click toggles nothing: Esc leaves the lock as it was (until 0.17.1 it unlocked) */
+      /* a knob's value line is not the knob (the user, 2026-12-04): a double-click types it, a click there toggles nothing
+       * (0.17.2 to 0.20.0 locked it once no double-click could come), and Esc leaves the lock as it was */
       const double gap = NSEvent.doubleClickInterval + 0.01;
       right(padx(3), PADY);
       dbl(kx(1, 6), vy(6));
@@ -1588,79 +1590,24 @@ int main(int argc, char **argv) {
       later(gap);
       pump();
       CHECK(lockv(3, pan) == 74 && undoSteps == steps0, "Esc on a lock's field: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
-      click(kx(1, 6), ky(6));   /* on the knob a click unlocks at once */
-      CHECK(lockv(3, pan) == -1, "the knob's click did not unlock: %d", lockv(3, pan));
+      click(kx(1, 6), vy(6));
+      later(gap);
+      pump();
+      CHECK(lockv(3, pan) == 74 && undoSteps == steps0, "a click on a lock's value: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
+      click(kx(1, 6), ky(6));   /* on the dial a click unlocks */
+      CHECK(lockv(3, pan) == -1 && undoSteps == steps0 + 1 && !strcmp(undoName, "Unlock AMP PAN"), "the dial's click: lock %d, %s", lockv(3, pan), undoName);
       steps0 = undoSteps;
       dbl(kx(1, 6), vy(6));
       type("+20", esc);
-      later(gap);
-      pump();
-      CHECK(lockv(3, pan) == -1 && undoSteps == steps0, "Esc on an unlocked value's field: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
-      /* a click on the value still locks and unlocks, once no double-click can come: one undo step each */
-      click(kx(1, 6), vy(6));
-      CHECK(lockv(3, pan) == -1, "locked before a double-click could come");
-      later(gap);
-      pump();
-      CHECK(lockv(3, pan) == 64 && undoSteps == steps0 + 1 && !strcmp(undoName, "Lock AMP PAN") && !undoOpen, "a click on the value: lock %d, %d undo steps, %s", lockv(3, pan), undoSteps - steps0, undoName);
       click(kx(1, 6), vy(6));
       later(gap);
       pump();
-      CHECK(lockv(3, pan) == -1 && undoSteps == steps0 + 2 && !strcmp(undoName, "Unlock AMP PAN"), "a second click on the value: lock %d, %s", lockv(3, pan), undoName);
-      /* anything else comes after it: a scroll on that knob, a click elsewhere; a load drops it; closing does it at once */
-      click(kx(1, 6), vy(6));
-      scroll(kx(1, 6), ky(6), 20, 0, 0, NO);
-      pump();
-      const int scrolled = lockv(3, pan);
-      later(gap);
-      pump();
-      CHECK(scrolled > 64 && lockv(3, pan) == scrolled, "a scroll after a click on the value: %d, then %d", scrolled, lockv(3, pan));
-      click(kx(1, 6), ky(6));
-      CHECK(lockv(3, pan) == -1, "unlocked");
-      steps0 = undoSteps;
-      click(kx(1, 6), vy(6));
-      click(kx(1, 5), ky(5));   /* VOL's knob */
-      CHECK(lockv(3, pan) == 64 && lockv(3, P_AMP + 5) >= 0 && undoSteps == steps0 + 2 && !strcmp(undoName, "Lock AMP VOL"), "a click elsewhere came first: PAN %d, VOL %d, %s", lockv(3, pan), lockv(3, P_AMP + 5), undoName);
-      click(kx(1, 5), ky(5));
-      click(kx(1, 6), vy(6));   /* a second click that is another value's: PAN unlocks first */
-      mouse(NSEventTypeLeftMouseDown, kx(1, 5), vy(5), 0, 2);
-      mouse(NSEventTypeLeftMouseUp, kx(1, 5), vy(5), 0, 2);
-      pump();
-      CHECK(field() && lockv(3, pan) == -1, "a double-click on VOL's value: PAN %d", lockv(3, pan));
-      type("", esc);
-      click(kx(1, 6), vy(6));
-      later(gap);
-      pump();
-      click(kx(1, 6), vy(6));
-      {
-         Buf b = save();
-         clap_istream_t is = {&b, r};
-         CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is), "load");
-      }
-      later(gap);
-      pump();
-      CHECK(lockv(3, pan) == 64, "a load kept the click's unlock: %d", lockv(3, pan));
-      click(kx(1, 6), vy(6));
-      CHECK(gui->hide(P) && lockv(3, pan) == -1, "closed before it came: %d", lockv(3, pan));
-      CHECK(gui->show(P), "show");
+      CHECK(lockv(3, pan) == -1 && undoSteps == steps0, "a click on an unlocked value: lock %d, %d undo steps", lockv(3, pan), undoSteps - steps0);
+      right(padx(3), PADY);
       /* with KEYBOARD CAPTURE on, the keys go to the field and come back after */
       click(1288, 12 + 53 * 6 + 29);
       CHECK(W.firstResponder == V, "capture on");
-      /* the steps are those held at the click: let go before it locks, it locks them anyway, and the key was no tap; D after it clears that lock too */
       const uint64_t trigs0 = trigs();
-      key(NSEventTypeKeyDown, 22);   /* pad 6 */
-      click(kx(1, 6), vy(6));
-      key(NSEventTypeKeyUp, 22);
-      later(gap);
-      pump();
-      CHECK(lockv(5, pan) == 64 && trigs() == trigs0, "let go before it locked: lock %d, trigs %llx", lockv(5, pan), (unsigned long long)trigs());
-      key(NSEventTypeKeyDown, 22);
-      click(kx(1, 6), ky(6));   /* unlocks at once */
-      click(kx(1, 6), vy(6));   /* its lock waits */
-      tap(2);   /* D */
-      key(NSEventTypeKeyUp, 22);
-      later(gap);
-      pump();
-      CHECK(lockv(5, pan) == -1 && trigs() == trigs0, "D after a click on the value: lock %d", lockv(5, pan));
       /* a list with a key held: its step's lock, and the key stays held; other keys work as ever and move nothing in the list */
       key(NSEventTypeKeyDown, 22);
       dbl(kx(4, 3), vy(3));
@@ -1689,7 +1636,7 @@ int main(int argc, char **argv) {
       CHECK(listOn() >= 0, "one key of two let go closed the list");
       key(NSEventTypeKeyUp, 26);
       pump();
-      CHECK(listOn() == -1 && lockv(5, P_LFO + 3) == -1 && lockv(6, P_LFO + 3) == -1 && trigs() == trigs0, "all keys let go: %d", listOn());
+      CHECK(listOn() == -1 && lockv(5, P_LFO + 3) == -1 && lockv(6, P_LFO + 3) == -1 && trigs() == trigs0, "all keys let go: list %d, WAVE %d %d, trigs %llx, were %llx", listOn(), lockv(5, P_LFO + 3), lockv(6, P_LFO + 3), (unsigned long long)trigs(), (unsigned long long)trigs0);
       dbl(kx(4, 3), vy(3));
       tap(22);
       CHECK(listOn() >= 0 && trigs() == (trigs0 ^ 1ull << 5), "a tap closed a list opened with no trig held: %d", listOn());
@@ -3718,10 +3665,10 @@ int main(int argc, char **argv) {
       let(kx(2, 1), ky(1) - 80);
       flush();
       CHECK(val(P_FILT + 1) == wdth && points(0, 3, 1) && !begins && !values && undoSteps == 1 && NSCursor.currentCursor == arrow, "the press's drag: %g", val(P_FILT + 1));
-      /* nor does the second press of a double-click, on the knob or on its value; a click after it is a click again */
+      /* nor does the second press of a double-click on the knob; a click after it is a click again */
       setp(P_FILT + 4, 20);
-      for (int onValue = 0; onValue < 2; ++onValue) {
-         const CGFloat y = onValue ? 52 + 106 + 87 : ky(4);
+      {
+         const CGFloat y = ky(4);
          reset();
          take(1);
          move(kx(2, 4), y);
@@ -3732,6 +3679,21 @@ int main(int argc, char **argv) {
          let(kx(2, 4), y - 60);
          flush();
          CHECK(points(1, 3, 4) && val(P_FILT + 4) == 20 && !field() && !begins && undoSteps == 1, "a double-click where it dropped: ATK %g, %d gestures", val(P_FILT + 4), begins);
+      }
+      /* a knob's value line is not the knob (the user, 2026-12-04): a press and a double-click there drop nothing, and Esc puts it back */
+      {
+         const CGFloat y = 52 + 106 + 87;
+         reset();
+         take(1);
+         move(kx(2, 4), y);
+         press(kx(2, 4), y, 1);
+         let(kx(2, 4), y);
+         press(kx(2, 4), y, 2);
+         let(kx(2, 4), y);
+         flush();
+         CHECK(pin() == 1 && points(1, 0, 4) && val(P_FILT + 4) == 20 && !field() && !undoSteps, "a press on a value line: pin %d, %g %g", pin(), val(PAGE + 8), val(DEST + 8));
+         esc();
+         CHECK(pin() == -1 && points(1, 0, 4) && !undoSteps, "Esc after a press on a value line: pin %d", pin());
       }
       dbl(kx(2, 4), 52 + 106 + 87);
       CHECK(field(), "a later double-click types again");
@@ -4534,6 +4496,72 @@ int main(int argc, char **argv) {
          [W close];
          P->destroy(P);
       }
+   }
+   }
+
+   if (part("knobs")) {
+   /* a knob turns only on its dial (the user, 2026-12-04, for every knob to come too): on every knob name drawn, in the editor and in each
+    * setup window, and on its value line and just above and below its dial, a drag either way and a scroll change nothing; its dial's top
+    * and bottom rows turn it */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the knobs");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "knobs gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "knobs parent/show");
+      V = W.contentView.subviews.firstObject;
+      static NSRect names[64];
+      static int nn;
+      Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+      void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+      IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+         NSFont *font = a[NSFontAttributeName];
+         const double weight = [[font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait] doubleValue];
+         if (font.pointSize == 11 && [t hasSuffix:@" SETUP"]) nn = 0;   /* a setup window's title: the knobs under it are hidden */
+         if (nn < 64 && font.pointSize == 10 && fabs(weight - NSFontWeightSemibold) < 0.01) names[nn++] = at;   /* drawKnob's name */
+         real(t, @selector(drawInRect:withAttributes:), at, a);
+      }));
+      BOOL (^same)(const Buf *) = ^BOOL(const Buf *b) { const Buf now = save(); return now.n == b->n && !memcmp(now.d, b->d, now.n); };
+      int probed = 0;
+      for (int w = -1; w < 2; ++w) {   /* the editor, then each setup window */
+         if (w >= 0) click(setupX(w), SETUP_Y);
+         nn = 0;
+         rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H));
+         const int n = nn;
+         NSRect seen[64];
+         memcpy(seen, names, sizeof seen);
+         for (int i = 0; i < n; ++i) {
+            const NSRect at = seen[i];
+            const CGFloat cx = NSMidX(at), cy = at.origin.y - 5 + 50;   /* the name is drawn 5 below the knob's top, the dial's centre is 50 */
+            const CGFloat dead[4] = {NSMidY(at), cy + 37, cy - 23, cy + 23};   /* the name, the value line, just above and below the dial */
+            for (int k = 0; k < 4; ++k) {
+               const Buf before = save();
+               drag(cx, dead[k], -30);
+               drag(cx, dead[k], 30);
+               scroll(cx, dead[k], 20, 0, 0, NO);
+               pump();
+               CHECK(same(&before), "%s: a knob at (%.0f, %.0f) turned %.0f from its dial's centre", w < 0 ? "editor" : w ? "KEY" : "VEL", cx, cy, dead[k] - cy);
+            }
+            for (int k = 0; k < 2; ++k) {   /* the dial's top and bottom rows */
+               const Buf before = save();
+               drag(cx, cy + (k ? 21.5 : -21.5), -30);
+               const Buf up = save();
+               drag(cx, cy + (k ? 21.5 : -21.5), 30);
+               CHECK(!same(&before) || !same(&up), "%s: the knob at (%.0f, %.0f) did not turn on its dial's %s row", w < 0 ? "editor" : w ? "KEY" : "VEL", cx, cy, k ? "bottom" : "top");
+            }
+            ++probed;
+         }
+         if (w >= 0) click(setupX(w), SETUP_Y);
+      }
+      method_setImplementation(m, was);
+      CHECK(probed >= 50, "only %d knobs", probed);
+      g->destroy(P);
+      [W close];
+      P->destroy(P);
    }
    }
 
