@@ -603,7 +603,7 @@ LFO speed, HOLD, the portamento and the delay time all follow the host's tempo. 
 
 The TRACK page:
 
-- **LEVEL** is the track's level.
+- **LEVEL** is the track's level, 127 by default (100 before 0.21.1; a project keeps what it saved).
 - **LP KEY** and **HP KEY** are the kit's key-tracking switches, LPF and HPF in
   KEY SETUP, both on by default.
 
@@ -743,7 +743,7 @@ the module ASSIGN, but on no remote-control page.
 - Bitwig gives a plug-in no way to turn its automation smoothing off (CLAP has no such flag; BANK and NUMBER are stepped, the
   only hint there is). With CHANGE at AT END, automation that changes on the bar line is a pattern late, as the unit is: put the
   change a little before it, or use NOW.
-- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
+- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. LEVEL's default of 127 (0.21.1) was. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.

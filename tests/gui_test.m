@@ -4955,10 +4955,11 @@ int main(int argc, char **argv) {
       CHECK(heard(4, P_LFO + 3) == 10 && val(P_LFO + 3) == 0, "WAVE picked while recording: %d, %g", heard(4, P_LFO + 3), val(P_LFO + 3));
       /* what is not lockable stays the host's */
       clean();
+      const double level = val(P_LEVEL);
       mouse(DOWN, 1250, 36, 0, 1); mouse(DRAG, 1230, 36, 0, 1); mouse(UP, 1230, 36, 0, 1);
       flush();
-      CHECK(begins == 1 && ends == 1 && values >= 1 && val(P_LEVEL) < 100, "TRK LV while recording: %d gestures", begins);
-      setp(P_LEVEL, 100);
+      CHECK(begins == 1 && ends == 1 && values >= 1 && val(P_LEVEL) < level, "TRK LV while recording: %d gestures, %g", begins, val(P_LEVEL));
+      setp(P_LEVEL, level);
 
       /* with a step held a knob locks that step, as ever */
       clean();

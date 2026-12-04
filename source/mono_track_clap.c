@@ -89,7 +89,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.21.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.21.1", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -113,7 +113,7 @@ static double def_of(int m, int id) {
    if (id < P_LEVEL) return lfo_def[(id - P_LFO) % 8];
    if (id >= P_BANK) return 0;
    if (id >= P_ASSIGN) return assign_def[id - P_ASSIGN];
-   return id == P_LEVEL ? 100 : id == P_MTUNE ? 440 : id == P_POLY ? 0 : 1;
+   return id == P_LEVEL ? 127 : id == P_MTUNE ? 440 : id == P_POLY ? 0 : 1;
 }
 static bool is_switch(int id) { return id == P_LPKEY || id == P_HPKEY || (id >= P_POLY && id < P_ASSIGN) || id == P_PAT_NOW; }
 static bool is_assign(int id) { return id >= P_ASSIGN && id < P_BANK; }

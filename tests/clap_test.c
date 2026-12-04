@@ -387,6 +387,7 @@ int main(int argc, char **argv) {
       const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
       const clap_plugin_remote_controls_t *rc = p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS);
       CHECK(pa && pa->count(p) == NPARAM, "parameters");
+      { clap_param_info_t li; CHECK(pa->get_info(p, LEVEL, &li) && li.default_value == 127, "TRK LV's default: %g", li.default_value); }   /* the user's, 2026-12-04 */
       CHECK(rc && rc->count(p) == 8, "remote pages");
       for (uint32_t i = 0; i < 8; ++i) {
          clap_remote_controls_page_t pg;
