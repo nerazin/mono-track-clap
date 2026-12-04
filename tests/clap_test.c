@@ -420,7 +420,7 @@ int main(int argc, char **argv) {
    const clap_plugin_entry_t *entry = dlsym(lib, "clap_entry");
    CHECK(entry && entry->init(path), "entry");
    factory = entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
-   CHECK(factory && factory->get_plugin_count(factory) == 15, "fifteen plug-ins");
+   CHECK(factory && factory->get_plugin_count(factory) == 16, "fifteen machines and SUPER (tests/super_test.c)");
 
    static const char *const pages[8] = {"SYN", "AMP", "FILT", "EFX", "LFO1", "LFO2", "LFO3", "TRACK"};
    for (int m = 0; m < 15; ++m) {

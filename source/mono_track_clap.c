@@ -30,6 +30,7 @@
 #include <string.h>
 #include <strings.h>
 #include "mono_track.h"
+#include "mono_six.h"
 #include "mono_track_units.h"
 #include "mono_track_ui.h"
 
@@ -88,8 +89,9 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
+#define MT_VERSION "0.24.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.23.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -222,6 +224,8 @@ typedef struct Plugin {
    const clap_host_t *host;
    struct Plugin *next;               /* the process's other instances (main thread) */
    int machine;
+   int base;                          /* SUPER's track: what its parameter ids start at for the host */
+   void *super;                       /* and the SUPER it is in */
    _Atomic int start_note;            /* the track's note until one is played */
    _Atomic uint64_t value[NPARAM];    /* parameter values (double bits): host thread and audio thread */
    _Atomic bool text_dirty;           /* a text changed without its value: DEST's by PAGE, SPD's by MULT, SPD's and DTIM's by the tempo or the bar */
@@ -968,7 +972,7 @@ static void event(Plugin *s, const clap_event_header_t *h) {
 /* The editor's edits to the host: begin, the latest value, end. Nothing is lost
  * when the host's queue is full: the flags stay set for the next try. */
 static bool push_gesture(const clap_output_events_t *out, uint16_t type, int id) {
-   const clap_event_param_gesture_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, type, 0}, (clap_id)id};
+   const clap_event_param_gesture_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, type, 0}, (clap_id)id};   /* id: the host's */
    return out->try_push(out, &e.header);
 }
 static void ui_flush(Plugin *s, const clap_output_events_t *out) {
@@ -979,15 +983,15 @@ static void ui_flush(Plugin *s, const clap_output_events_t *out) {
       const unsigned f = atomic_fetch_and_explicit(&s->ui_flag[i], (uint8_t)UI_WANT, memory_order_acq_rel);
       bool ok = true;
       if (!s->ui_open[i]) {
-         ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_BEGIN, i);
+         ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_BEGIN, s->base + i);
          s->ui_open[i] = ok;
       }
       if (ok && (f & UI_DIRTY)) {
-         const clap_event_param_value_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, (clap_id)i, NULL, -1, -1, -1, -1, value(s, i)};
+         const clap_event_param_value_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, (clap_id)(s->base + i), NULL, -1, -1, -1, -1, value(s, i)};
          ok = out->try_push(out, &e.header);
       }
       if (ok && !(f & UI_WANT)) {
-         ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_END, i);
+         ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_END, s->base + i);
          if (ok) s->ui_open[i] = false;
       }
       if (!ok) {
@@ -1019,11 +1023,9 @@ static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    if (changed) texts_changed(s);
 }
 
-static clap_process_status plug_process(const clap_plugin_t *p, const clap_process_t *pr) {
-   Plugin *s = p->plugin_data;
-   if (!s->active || !pr || pr->audio_outputs_count < 1) return CLAP_PROCESS_ERROR;
-   clap_audio_buffer_t *out = &pr->audio_outputs[0];
-   if (out->channel_count < 2 || (!out->data32 && !out->data64)) return CLAP_PROCESS_ERROR;
+/* What a process call does before its frames: the tempo, the texts due, a loaded pattern, a stop. Whether the host plays, and
+ * where. */
+static bool process_begin(Plugin *s, const clap_process_t *pr, double *at, double *step) {
    s->tempo = pr->transport && (pr->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && isfinite(pr->transport->tempo) ? pr->transport->tempo : 120.0;
    follow_tempo(s, pr->transport);
    s->text_wait -= s->text_wait < pr->frames_count ? s->text_wait : pr->frames_count;
@@ -1038,7 +1040,8 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
    }
    const clap_event_transport_t *tr = pr->transport;
    const bool playing = tr && (tr->flags & CLAP_TRANSPORT_IS_PLAYING) && (tr->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE);
-   const double beat = playing ? (double)tr->song_pos_beats / (double)CLAP_BEATTIME_FACTOR : 0.0, per_frame = s->tempo / (60.0 * s->rate);
+   *at = playing ? (double)tr->song_pos_beats / (double)CLAP_BEATTIME_FACTOR : 0.0;
+   *step = s->tempo / (60.0 * s->rate);
    if (!playing && s->seq_clock != SEQ_STOPPED) {
       if (atomic_exchange_explicit(&s->ui.rec, false, memory_order_relaxed)) {   /* STOP ends live recording */
          atomic_store(&s->rec_ended, true);
@@ -1048,6 +1051,16 @@ static clap_process_status plug_process(const clap_plugin_t *p, const clap_proce
    }
    seq_pattern(s);   /* stopped, a change that waited happens */
    rec_live(s);
+   return playing;
+}
+
+static clap_process_status plug_process(const clap_plugin_t *p, const clap_process_t *pr) {
+   Plugin *s = p->plugin_data;
+   if (!s->active || !pr || pr->audio_outputs_count < 1) return CLAP_PROCESS_ERROR;
+   clap_audio_buffer_t *out = &pr->audio_outputs[0];
+   if (out->channel_count < 2 || (!out->data32 && !out->data64)) return CLAP_PROCESS_ERROR;
+   double beat, per_frame;
+   const bool playing = process_begin(s, pr, &beat, &per_frame);
    const clap_input_events_t *ev = pr->in_events;
    const uint32_t count = ev && ev->size && ev->get ? ev->size(ev) : 0;
    uint32_t next = 0;
@@ -2081,16 +2094,27 @@ static const clap_plugin_gui_t gui_ext = {
 };
 #endif
 
+#include "mono_track_super.h"
+
 /* ---- factory and entry ----------------------------------------------------- */
 
-static uint32_t factory_count(const clap_plugin_factory_t *f) { (void)f; return MT_MACHINES; }
-static const clap_plugin_descriptor_t *factory_desc(const clap_plugin_factory_t *f, uint32_t i) { (void)f; return i < MT_MACHINES ? &descriptors[i] : NULL; }
+static uint32_t factory_count(const clap_plugin_factory_t *f) { (void)f; return MT_MACHINES + 1; }
+static const clap_plugin_descriptor_t *factory_desc(const clap_plugin_factory_t *f, uint32_t i) {
+   (void)f;
+   return i < MT_MACHINES ? &descriptors[i] : i == MT_MACHINES ? &su_descriptor : NULL;
+}
 static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const clap_host_t *host, const char *id) {
    (void)f;
    if (!host || !id || !clap_version_is_compatible(host->clap_version)) return NULL;
+   if (!strcmp(id, su_descriptor.id)) return su_new(host);
    int m = 0;
    while (m < MT_MACHINES && strcmp(id, descriptors[m].id)) ++m;
    if (m == MT_MACHINES) return NULL;
+   Plugin *s = plugin_new(host, m);
+   return s ? &s->plugin : NULL;
+}
+/* One track around machine m: a plug-in of its own, or one of SUPER's six. */
+static Plugin *plugin_new(const clap_host_t *host, int m) {
    Plugin *s = calloc(1, sizeof *s);
    if (!s) return NULL;
    s->host = host;
@@ -2139,7 +2163,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
       .stop_processing = plug_stop, .reset = plug_reset, .process = plug_process,
       .get_extension = plug_extension, .on_main_thread = plug_on_main,
    };
-   return &s->plugin;
+   return s;
 }
 static const clap_plugin_factory_t factory = {factory_count, factory_desc, factory_create};
 

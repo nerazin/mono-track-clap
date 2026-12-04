@@ -84,6 +84,8 @@ typedef struct {
    MonoSrrChorus srr;
    MonoDelay delay;
    int32_t level;               /* LEVEL's gain at the end of the last block (Y:$5ff) */
+   int32_t mono[MT_FRAMES];     /* the last block's (L + R) / 2, the kernel's 6xMONO buffer */
+   int32_t yad[3];              /* Y:$ad..$af as another track's RINGMOD or FLANGER left them (zeros on a track alone) */
 } MonoTrack;
 
 static int32_t mt_fdecay[129];  /* the filter envelope's fall per block (Y:$141a00) */
@@ -251,7 +253,7 @@ static void mt_filter(MonoTrack *t, const int32_t *w, int32_t hp_target, int32_t
    memcpy(&low[0][4], u, sizeof u);
    if (mt_stereo[t->machine]) {
       mc_channel(&m->ch[1], &k, io[1], u);
-      for (int k = 0; k < 3; ++k) low[1][k] = lad ? lad[k] : 0;
+      for (int k = 0; k < 3; ++k) low[1][k] = lad ? lad[k] : t->yad[k];
       low[1][3] = k.clip_gain;
       memcpy(&low[1][4], u, sizeof u);
    } else {
@@ -321,9 +323,13 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
       ga += mc_mpy(0x100000, delta);
       gb += mc_mpy(0x100000, delta);
    }
-   for (int c = 0; c < 2; ++c)
-      for (int i = 0; i < MT_FRAMES; ++i)
-         out[c][i] = mc_sat(mc_mpy(y[c][i], gain[i]) + mc_mpy(gain[i], wet[c][i]));
+   for (int i = 0; i < MT_FRAMES; ++i) {
+      const mc_acc l = mc_mpy(y[0][i], gain[i]) + mc_mpy(gain[i], wet[0][i]);
+      const mc_acc r = mc_mpy(y[1][i], gain[i]) + mc_mpy(gain[i], wet[1][i]);
+      out[0][i] = mc_sat(l);
+      out[1][i] = mc_sat(r);
+      t->mono[i] = mc_sat((l + r) >> 1);   /* P:$b45: halved before the limiter, so it is not the outputs' mean */
+   }
 }
 
 #include "mono_track_host.h"

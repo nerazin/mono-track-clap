@@ -5,7 +5,8 @@ CLAP plug-ins for Bitwig (macOS, universal binary): eight instruments around
 synth machines, and seven audio effects around all of its FX machines. Each
 one is the machine with everything the unit puts after it: EQ, filter with key
 tracking and its envelope, DIST, the AMP envelope, SRR, the tempo-synced delay,
-LEVEL, and the three LFOs.
+LEVEL, and the three LFOs. A sixteenth, Mono Track SUPER, is six such tracks at
+once, mixed as the unit's two DSPs mix them.
 
 The DSP is a fixed-point C port of Monomachine OS 1.32B, written from its
 DSP56300 kernel and machines. The LFOs and knob smoothing are a port of its
@@ -34,6 +35,7 @@ The bundle `Mono Track.clap` holds:
 | Mono Track FX RINGMOD | RINGMOD, with a sidechain for EXT |
 | Mono Track FX PHASER | PHASER |
 | Mono Track FX FLANGER | FLANGER |
+| Mono Track SUPER | Six tracks at once, a machine on each, mixed as the unit mixes them (below) |
 
 Each is monophonic, as a Monomachine track is, until POLY is on. Each has 128
 patterns, A01 to H16, of up to 64 steps with trigs and parameter locks, and an
@@ -79,6 +81,38 @@ the same track as on the instruments.
   low-pass (LP) in the feedback only, and WID turning the right side's LFO. The
   other machines are the cores of Mono Reverb, Mono Dynamix, Mono Ringmod, Mono
   Phaser and Mono Flanger.
+
+## Mono Track SUPER
+
+Six tracks in one plug-in, each a whole Mono Track with its own machine, knobs, LFOs and patterns. Between them it
+adds what only the unit's two DSPs do together:
+
+- **Tracks 1-3 and 4-6 are two groups**, as the unit has two DSPs of three tracks.
+- **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
+  outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
+- **INPUT** (per track, read by an FX machine):
+  - **NEIBOR**: the track before. Tracks 1 and 4 are the first of their group and have none: they get the third
+    track of their own group, two or three blocks late.
+  - **INP A, INP B, INP A+B**: the plug-in's audio input.
+  - **BUS AB, BUS CD, BUS EF**: that bus as it stands when the track runs. On tracks 1-3 that is the earlier tracks
+    of the group; on 4-6 it is all of tracks 1-3 and the earlier ones of 4-6. A track that also goes out to the
+    bus it reads replaces it: an insert.
+- **ROUTING**: NORMAL; AB=MIX, all three buses summed on A/B; 6xMONO, track n alone on output n, A to F.
+- **MACHINE** (per track): any of the fifteen. The track's SYN knobs take that machine's defaults; between an
+  instrument and an effect, AMP's DEC and REL go to 64 or to 127 (an effect is held open). In the editor the
+  machine's name at the top left is a button: a click lists the fifteen, a click on one takes it, Up, Down and
+  Return work as in the LFOs' lists, and a click elsewhere or Esc closes it.
+- **Notes** reach the track of their MIDI channel, 1 to 6. Other channels play nothing.
+- **TRACK 1 to 6**, in the editor where a single track has POLY: the track the window shows, the lit one. A click
+  on another brings that track's editor in its place, at the same size. It is the EDIT TRACK parameter in the host.
+  What an editor holds only while it is open (latched trigs, a setup window, the LFO tab, KEYBOARD CAPTURE's state)
+  starts anew with each track.
+
+A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`. There is no POLY: on the unit
+POLY spreads a track over the six, which is not built here.
+
+What an FX machine makes of the plug-in's input comes out one block (16 samples at 44.1 kHz) late; at other rates
+the input is not aligned to the sample.
 
 ## The editor
 
@@ -755,8 +789,22 @@ the module ASSIGN, but on no remote-control page.
 | KIT ASSIGN's VEL and KEY rows: the setter, the note-on's controllers, the undo and the apply each frame | the main OS's own code in a 68020 emulator | 400,000 frames, 8,105 row edits, 19,952 notes | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 | FM+ DYN's 1FRQ and 2FRQ texts | the main OS's display strings | 256 values | 0 differ |
+| SUPER: three tracks on one DSP, any machines, with NEIBOR, the inputs, bus sums, inserts, AB=MIX and 6xMONO, from random block words | each of the firmware's two kernels in the emulator, with its own track loop and mix | 1.2 M blocks, 211 M words | 0 differ¹ |
+| The same with nothing zeroed in the firmware and the SRR knobs at rest | the same | 600,000 blocks | 0 differ |
+| SUPER's own code: six tracks with random knobs, LFOs, notes, bends, tempo, routing and input | both kernels, joined as below | 320,000 blocks, 30.7 M words | 0 differ¹ |
 
-¹ With the SRR scratch words above set to 0 in the firmware too.
+¹ With the SRR scratch words above set to 0 in the firmware too. In a group of three tracks those words are partly
+another track's, so after an SRR knob drop the unit's one block of SRR output can differ from SUPER's.
+
+Not verified for SUPER:
+
+- **The link between the two DSPs.** It is read from the firmware, not run: the emulator has one DSP. As read,
+  tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
+  unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off.
+- **A machine change while it sounds.** What the unit resets then is not traced; SUPER starts the track anew.
+- **RINGMOD's EXT in SUPER** takes the plug-in's input one sample late, as the single plug-in's sidechain does.
+- **The fade at a kit change** is not built; SUPER has no kits.
+- In a host it was tried by hand in Bitwig only.
 
 **Not verified:**
 
@@ -824,6 +872,9 @@ xcrun clang -std=c11 -O1 -fobjc-arc -w -I vendor/clap/include tests/gui_test.m -
 
 `gui_test` runs its parts side by side, each in a process of its own. They share no state, and the editor's clock is the test's, so nothing
 sleeps and no check depends on how busy the machine is. `gui_test "build/Mono Track.clap" - "pin"` runs one part alone.
+
+`tests/super_test.c` (built and run as `clap_test`) loads SUPER from the bundle: its parameters, which track a note's
+channel and a parameter reach, the outputs, NEIBOR, the input, MACHINE, its state and another sample rate.
 
 `test_core` needs no firmware. `clap_test` loads the bundle and checks its
 pages, parameters, state (including states saved by 0.1.0, 0.2.0 and 0.4, which load as 16 steps at 1X, and

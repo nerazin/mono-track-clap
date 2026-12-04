@@ -111,6 +111,11 @@ void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only);   /* l
 int mt_ui_bipolar(const clap_plugin_t *p, int id);
 int mt_ui_unused(const clap_plugin_t *p, int id);
 int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */
+const char *mt_ui_machine_name(int machine);   /* "SWAVE SAW"; NULL past the last */
+/* Mono Track SUPER: an editor is one track's. */
+int mt_ui_track(const clap_plugin_t *p);                   /* which, 0-5; -1 for a plug-in of one track */
+void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that track's editor in this one's place: this one is destroyed soon after */
+void mt_ui_set_machine(const clap_plugin_t *p, int machine);   /* the track takes it; its editor is made anew */
 
 /* The editor (mono_track_gui.m). */
 enum { MT_GUI_W = 1368, MT_GUI_H = 432 };   /* 388 before 0.23.0, when the trig lanes came above the pads */

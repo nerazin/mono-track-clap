@@ -511,6 +511,7 @@ static const struct { const char *name; int shares; } parts[] = {
    {"body", 1},
    {"edges", 7},
    {"effects", 1},
+   {"super", 1},
    {"cycles", 1},
    {"pin", 1},
    {"loose pin", 1},
@@ -2239,6 +2240,117 @@ int main(int argc, char **argv) {
       method_setImplementation(ml, was_ml);
       method_setImplementation(mo, (IMP)was_mo);
       fit = nil;
+      g->destroy(P);
+      [W close];
+      P->destroy(P);
+   }
+   }
+
+   if (part("super")) {
+   /* SUPER: the editor is one track's. Its TRACK buttons bring another track's in its place, its machine's name opens the list
+    * of machines; EDIT TRACK and MACHINE from the host do the same. */
+   {
+      enum { OWN = 6 * 256, EDIT = OWN + 31 };
+      const CGFloat tx = 1224, ty = 277;   /* the TRACK row, where a single track has POLY */
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.super");
+      CHECK(P && P->init(P), "create SUPER");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "SUPER gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      uint32_t w0, h0, w1, h1;
+      double v = -1;
+      CHECK(g->set_parent(P, &pw) && g->show(P) && g->get_size(P, &w0, &h0), "SUPER parent/show");
+      NSView *first = V = W.contentView.subviews.firstObject;
+      CHECK(first && W.contentView.subviews.count == 1 && [[V valueForKey:@"_track"] intValue] == 0, "track 1's editor");
+      shot(dir, "30_super_track1");
+      /* TRACK's name presses nothing, nor does the lit button */
+      callbacks = 0;
+      click(tx + 20, ty + 7);
+      click(tx + 10, ty + 29);
+      CHECK(!callbacks, "a click on TRACK's name or on the track shown asked for something");
+      click(tx + 21.6 * 2 + 10, ty + 29);   /* 3 */
+      CHECK(callbacks && W.contentView.subviews.firstObject == first, "the button asks; the editor is not replaced under the click");
+      P->on_main_thread(P);
+      V = W.contentView.subviews.firstObject;
+      CHECK(V && V != first && W.contentView.subviews.count == 1 && [[V valueForKey:@"_track"] intValue] == 2, "track 3's editor in its place");
+      CHECK(PA->get_value(P, EDIT, &v) && v == 2, "EDIT TRACK follows: %g", v);
+      shot(dir, "31_super_track3");
+      /* the machine's name: a list of the fifteen, the track's own ticked; a click elsewhere closes it */
+      click(130, 27);
+      CHECK(listOn() >= 0 && listNow() == 4 && listRow() == 4 && listBox().size.height == 15 * 18, "the machines' list: on %d, ticked %d", listOn(), listNow());
+      shot(dir, "32_super_machines");
+      click(600, 250);
+      CHECK(listOn() < 0 && PA->get_value(P, OWN + 2 * 5, &v) && v == 4, "closed, the machine as it was");
+      click(130, 27);
+      NSView *before = V;
+      begins = values = ends = flushes = callbacks = 0;
+      pickLine(13);
+      CHECK(listOn() < 0 && flushes == 1 && callbacks, "a pick: %d flush requests, %d callbacks", flushes, callbacks);
+      flush();
+      CHECK(begins == 1 && values == 1 && ends == 1, "the host is told as of a knob: %d begins, %d values, %d ends", begins, values, ends);
+      flush();
+      CHECK(begins == 1, "and once");
+      P->on_main_thread(P);
+      V = W.contentView.subviews.firstObject;
+      CHECK(V && V != before && PA->get_value(P, OWN + 2 * 5, &v) && v == 13 && [[V valueForKey:@"_track"] intValue] == 2, "PHASER on track 3: machine %g", v);
+      clap_param_info_t pi;
+      for (uint32_t i = 0; i < PA->count(P); ++i) { CHECK(PA->get_info(P, i, &pi), "info"); if (pi.id == 2 * 256) break; }
+      CHECK(!strcmp(pi.name, "3 CNTR"), "its first knob: %s", pi.name);
+      shot(dir, "33_super_track3_phaser");
+      click(130, 27);
+      before = V;
+      callbacks = 0;
+      pickLine(13);
+      CHECK(listOn() < 0 && !callbacks, "the machine it has: nothing is asked");
+      /* from the host: EDIT TRACK and MACHINE, at the size the window has */
+      CHECK(g->set_size(P, w0 / 2, h0 / 2), "half the size");
+      setp(EDIT, 4);
+      P->on_main_thread(P);
+      later(0.1);
+      NSView *fifth = W.contentView.subviews.firstObject;
+      CHECK(fifth && fifth != before && W.contentView.subviews.count == 1 && !fifth.hidden && [[fifth valueForKey:@"_track"] intValue] == 4, "track 5's editor in its place");
+      CHECK(g->get_size(P, &w1, &h1) && w1 == w0 / 2 && h1 == h0 / 2 && fifth.frame.size.width == w1, "at the size the window has: %u x %u", w1, h1);
+      setp(OWN + 4 * 5, 9);   /* track 5 takes REVERB: its editor again, under the new name */
+      P->on_main_thread(P);
+      later(0.1);
+      NSView *reverb = W.contentView.subviews.firstObject;
+      CHECK(reverb && reverb != fifth && W.contentView.subviews.count == 1, "the editor of track 5's new machine");
+      setp(OWN + 5, 9);   /* another track's machine: the editor shown is replaced all the same, and nothing breaks */
+      P->on_main_thread(P);
+      CHECK(W.contentView.subviews.count == 1, "one editor still");
+      g->hide(P);
+      setp(EDIT, 5);
+      P->on_main_thread(P);
+      CHECK(W.contentView.subviews.count == 1 && W.contentView.subviews.firstObject.hidden, "a hidden editor's successor is hidden");
+      V = nil;
+      g->destroy(P);
+      CHECK(W.contentView.subviews.count == 0, "SUPER's editor removed");
+      setp(EDIT, 0);
+      P->on_main_thread(P);
+      CHECK(W.contentView.subviews.count == 0, "no editor comes back by itself");
+      [W close];
+      P->destroy(P);
+   }
+   {  /* a single track has POLY there, no TRACK row, and its name is no button */
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.saw");
+      CHECK(P && P->init(P), "create SAW");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "SAW's editor");
+      V = W.contentView.subviews.firstObject;
+      double v = -1;
+      click(130, 27);
+      CHECK(listOn() < 0 && [[V valueForKey:@"_track"] intValue] == -1, "a single track's name opened a list");
+      click(1224 + 21.6 * 2 + 10, 277 + 29);
+      flush();
+      CHECK(PA->get_value(P, 61, &v) && v == 1, "POLY is where it was: %g", v);
+      V = nil;
       g->destroy(P);
       [W close];
       P->destroy(P);
@@ -4694,7 +4806,7 @@ int main(int argc, char **argv) {
    /* every machine's title */
    {
       uint64_t icon[15];
-      CHECK(f->get_plugin_count(f) == 15, "fifteen machines");
+      CHECK(f->get_plugin_count(f) == 16, "fifteen machines, and SUPER after them");
       for (int m = 0; m < 15; ++m) {
          P = f->create_plugin(f, &host, f->get_plugin_descriptor(f, (uint32_t)m)->id);
          CHECK(P && P->init(P), "create %d", m);
