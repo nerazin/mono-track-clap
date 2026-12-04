@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_23_0
+#define MTEditorView MonoTrackEditorView_0_26_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
@@ -261,6 +261,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       curve(^(double x) { double y = 2.5; for (int k = 0; k < 3; ++k) y += 11.5 * exp(-pow((x - 0.18 - 0.32 * k) / 0.035, 2)); return y; });
       break;
    case 14: curve(^(double x) { return 14.5 - 12.5 / (1 + 12 * pow(sin(4 * M_PI * (x - 0.125)), 2)); }); break;   /* FX FLANGER: a comb's peaks */
+   case 15:                                                                   /* VO-6: a voice's formants */
+      curve(^(double x) { return 14 - 11.5 * exp(-pow((x - 0.2) / 0.08, 2)) - 8 * exp(-pow((x - 0.52) / 0.07, 2)) - 4.5 * exp(-pow((x - 0.82) / 0.06, 2)); });
+      break;
    }
    b.lineWidth = width;
    b.lineJoinStyle = NSLineJoinStyleRound;

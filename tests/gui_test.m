@@ -2444,9 +2444,9 @@ int main(int argc, char **argv) {
          pump();
       };
       const SEL enter = @selector(insertNewline:), esc = @selector(cancelOperation:);
-      enum { MACHINES = 15, ENS = 11 };
-      static const char *const fx[MACHINES] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger", "sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn"};
-      static const int lines[MACHINES] = {1, 7, 8, 8, 4, 7, 7, 1, 2, 7, 7, 5, 6, 5, 6};   /* knobs of SYN with a second line; 7 of AMP, 6 of FILT, all of EFX and the LFO's SPD, INTL and DPTH have one */
+      enum { MACHINES = 16, ENS = 11 };
+      static const char *const fx[MACHINES] = {"thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger", "sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn", "vo6"};
+      static const int lines[MACHINES] = {1, 7, 8, 8, 4, 7, 7, 1, 2, 7, 7, 5, 6, 5, 6, 1};   /* knobs of SYN with a second line; 7 of AMP, 6 of FILT, all of EFX and the LFO's SPD, INTL and DPTH have one */
       W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
       W.releasedWhenClosed = NO;
       clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
@@ -4805,9 +4805,9 @@ int main(int argc, char **argv) {
    if (part("titles")) {
    /* every machine's title */
    {
-      uint64_t icon[15];
-      CHECK(f->get_plugin_count(f) == 16, "fifteen machines, and SUPER after them");
-      for (int m = 0; m < 15; ++m) {
+      uint64_t icon[16];
+      CHECK(f->get_plugin_count(f) == 17, "sixteen machines, and SUPER after them");
+      for (int m = 0; m < 16; ++m) {
          P = f->create_plugin(f, &host, f->get_plugin_descriptor(f, (uint32_t)m)->id);
          CHECK(P && P->init(P), "create %d", m);
          PA = P->get_extension(P, CLAP_EXT_PARAMS);

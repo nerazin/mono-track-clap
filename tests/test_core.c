@@ -13,7 +13,7 @@
 #include "stimulus.h"
 
 static const uint32_t expect_track[MT_MACHINES] = {0xa26f567au, 0x8180bae7u, 0xb5c3f419u, 0xcafa0803u, 0x4ce5591du, 0xb9032731u, 0x6fc356dau, 0x99005988u,
-   0x7ffe5b3bu, 0xb27d9859u, 0xd5df00b7u, 0x269ef810u, 0x3013359au, 0xe2667fceu, 0x88c4c553u};
+   0x7ffe5b3bu, 0xb27d9859u, 0xd5df00b7u, 0x269ef810u, 0x3013359au, 0xe2667fceu, 0x88c4c553u, 0x4278f15eu};
 #define EXPECT_TABLE 0x00e321fau
 #define EXPECT_HOST 0xe67ee683u
 #define EXPECT_HOST_ASSIGN 0xa3b94baau
@@ -129,7 +129,7 @@ static double lfo_hz(const int32_t *sine, double seconds) {
 static int units(void) {
    static double y[1 << 17];
    /* INP: the dry signal's level, all seven */
-   for (int m = MT_THRU; m < MT_MACHINES; ++m)
+   for (int m = MT_THRU; m <= MT_FLANGER; ++m)
       for (int k = 16; k < 128; k += 16 - (k == 112)) {
          fx_knobs(64, 0, 0, 0, 64, 0, 0, k);
          fx_start(m);
@@ -1205,11 +1205,18 @@ int main(void) {
             bad = 1;
          }
       }
+   {  /* VO-6's tables, built from formulas: the hash is the firmware's own tables' */
+      uint32_t x = 2166136261u;
+      mv_tables();
+      for (int k = 0; k < 4; ++k) for (int i = 0; i < MV_GAINS; ++i) x = st_fnv(x, mv_gain[k][i]);
+      for (int i = 0; i < 256; ++i) x = st_fnv(x, mv_log[i]);
+      if (x != 0x4131e66du) { printf("FAIL VO-6's tables: 0x%08x\n", x); bad = 1; }
+   }
    bad |= units();
    amp_filt();
    efx_syn();
    more_values();
    bad |= units_bad;
-   puts(bad ? "FAILED" : "PASS: tables, main CPU and all fifteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the knobs do what their texts say");
+   puts(bad ? "FAILED" : "PASS: tables, main CPU and all sixteen tracks match the firmware's hashes; the playhead keeps its place; the LFO cycles last 512 / (SPD x MULT) beats; the echoes come (DTIM + 1) / 256 notes later; the knobs do what their texts say");
    return bad;
 }

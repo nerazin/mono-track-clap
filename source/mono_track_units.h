@@ -53,6 +53,7 @@ static MuKind mu_kind(int machine, int id) {
       {MU_RWAVE, MU_RING, 0, MU_RING, 0, 0, 0, MU_INP},                                       /* RINGMOD: EXT as MIX */
       {MU_CNTR, MU_DEP_PH, MU_SPD, MU_MIX, MU_FB_PH, MU_WID, 0, MU_INP},                      /* PHASER */
       {MU_DEL_FL, MU_DEP_FL, MU_SPD, MU_MIX, MU_FB_FL, MU_WID, 0, MU_INP},                    /* FLANGER */
+      {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* VO-6 */
    };
    return (MuKind)kind[machine][id];
 }

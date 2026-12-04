@@ -11,6 +11,7 @@
  * track shown. The editor is the one of the track EDIT TRACK names.
  * SPDX-License-Identifier: GPL-3.0-only */
 
+enum { SU_MACHINES = MT_VO6 };   /* SUPER stays as 0.25.0 left it: the fifteen machines it had; Mono Super goes on from here */
 enum { SU_TRACKS = 2 * MK_TRACKS, SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
 enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
        SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO, SU_PARAMS };
@@ -47,7 +48,7 @@ void (*mt_super_hook)(const int32_t words[SU_TRACKS][MT_WORDS], const int32_t *a
 #endif
 
 static double su_value(const Super *u, int k) { return bits_to(atomic_load_explicit(&u->value[k], memory_order_relaxed)); }
-static double su_hi(int k) { return k == SU_AUTO ? 16 : k == SU_ROUTING ? 2 : k == SU_EDIT ? SU_TRACKS - 1 : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
+static double su_hi(int k) { return k == SU_AUTO ? 16 : k == SU_ROUTING ? 2 : k == SU_EDIT ? SU_TRACKS - 1 : k % SU_PER == SU_MACHINE ? SU_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
 static double su_def(int k) {
    if (k >= SU_ROUTING) return k == SU_AUTO;   /* channel 1: what a host sends unless told otherwise */
    return k % SU_PER == SU_MACHINE ? su_first[k / SU_PER] : k % SU_PER == SU_OUT_AB ? 1 : k % SU_PER == SU_INPUT ? 3 : 0;
@@ -544,7 +545,7 @@ static const clap_plugin_gui_t su_gui_ext = {
    su_gui_adjust, su_gui_set_size, su_gui_set_parent, gui_set_transient, gui_suggest_title, su_gui_show, su_gui_hide,
 };
 int mt_ui_track(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? s->base / SU_STRIDE : -1; }
-const char *mt_ui_machine_name(int m) { return m >= 0 && m < MT_MACHINES ? machines[m].name + strlen("Mono Track ") : NULL; }
+const char *mt_ui_machine_name(int m) { return m >= 0 && m < SU_MACHINES ? machines[m].name + strlen("Mono Track ") : NULL; }
 void mt_ui_show_track(const clap_plugin_t *p, int t) {
    const Plugin *s = p->plugin_data;
    if (s->super && t >= 0 && t < SU_TRACKS) su_set(s->super, SU_EDIT, t);
@@ -552,7 +553,7 @@ void mt_ui_show_track(const clap_plugin_t *p, int t) {
 void mt_ui_set_machine(const clap_plugin_t *p, int m) {
    const Plugin *s = p->plugin_data;
    Super *u = s->super;
-   if (!u || m < 0 || m >= MT_MACHINES) return;
+   if (!u || m < 0 || m >= SU_MACHINES) return;
    su_set(u, SU_PER * (s->base / SU_STRIDE) + SU_MACHINE, m);
    atomic_fetch_or_explicit(&u->told, (uint8_t)(1u << (s->base / SU_STRIDE)), memory_order_acq_rel);
    ui_request_flush(s);

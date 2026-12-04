@@ -56,6 +56,7 @@ static const Machine machines[MT_MACHINES] = {
    {"works.reconstruction.monotrack.ringmod", "Mono Track FX RINGMOD", "MTRM", {"WAVE", "EXT", "-", "MIX", "-", "-", "-", "INP"}, {0, 0, 0, 0, 0, 0, 0, 64}, 0x74, 0x80},
    {"works.reconstruction.monotrack.phaser", "Mono Track FX PHASER", "MTPH", {"CNTR", "DEP", "SPD", "MIX", "FB", "WID", "-", "INP"}, {64, 64, 64, 127, 45, 0, 127, 64}, 0x40, 0x91},
    {"works.reconstruction.monotrack.flanger", "Mono Track FX FLANGER", "MTFL", {"DEL", "DEP", "SPD", "MIX", "FB", "WID", "-", "INP"}, {64, 64, 64, 127, 45, 0, 127, 64}, 0x40, 0x90},
+   {"works.reconstruction.monotrack.vo6", "Mono Track VO-6", "MTV6", {"VOC1", "VOC2", "V-SW", "VOIC", "CONS", "CLEN", "CVOL", "TUNE"}, {64, 64, 96, 0, 0, 64, 64, 64}, 0, 0x80},
 };
 static const char *const page_name[4] = {"SYN", "AMP", "FILT", "EFX"};
 static const char *const knob_label[3][8] = {
@@ -85,18 +86,18 @@ static const char *const features[MT_MACHINES][4] = {
 #define FX(f) {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, f, CLAP_PLUGIN_FEATURE_STEREO, NULL}
    SYNTH, SYNTH, SYNTH, SYNTH, SYNTH, SYNTH, SYNTH, SYNTH,
    FX(CLAP_PLUGIN_FEATURE_FILTER), FX(CLAP_PLUGIN_FEATURE_REVERB), FX(CLAP_PLUGIN_FEATURE_CHORUS), FX(CLAP_PLUGIN_FEATURE_COMPRESSOR),
-   FX(CLAP_PLUGIN_FEATURE_DISTORTION), FX(CLAP_PLUGIN_FEATURE_PHASER), FX(CLAP_PLUGIN_FEATURE_FLANGER),
+   FX(CLAP_PLUGIN_FEATURE_DISTORTION), FX(CLAP_PLUGIN_FEATURE_PHASER), FX(CLAP_PLUGIN_FEATURE_FLANGER), SYNTH,
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.25.0"
+#define MT_VERSION "0.26.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
    DESCRIPTOR(0), DESCRIPTOR(1), DESCRIPTOR(2), DESCRIPTOR(3), DESCRIPTOR(4), DESCRIPTOR(5), DESCRIPTOR(6), DESCRIPTOR(7),
-   DESCRIPTOR(8), DESCRIPTOR(9), DESCRIPTOR(10), DESCRIPTOR(11), DESCRIPTOR(12), DESCRIPTOR(13), DESCRIPTOR(14),
+   DESCRIPTOR(8), DESCRIPTOR(9), DESCRIPTOR(10), DESCRIPTOR(11), DESCRIPTOR(12), DESCRIPTOR(13), DESCRIPTOR(14), DESCRIPTOR(15),
 };
 
 #define NATIVE 44100.0
@@ -1170,7 +1171,10 @@ static double ens_semitones(int s) {
 /* SYN knobs the unit shows as words or ratios (the main OS's knob descriptors at
  * 0x258f58): STON and PWRS as OFF/ON; FM+ STAT's and PAR's xFRQ as one of the 24
  * listed ratios, DYN's 1FRQ (2 x knob) and 2FRQ (4 x knob^2) as the ratio. */
-static bool is_onoff(int m, int id) { return (m == MT_NOIS && id == P_SYN + 2) || (m == MT_PULS && id == P_SYN + 6); }
+static bool is_onoff(int m, int id) { return (m == MT_NOIS && id == P_SYN + 2) || (m == MT_PULS && id == P_SYN + 6) || (m == MT_VO6 && id == P_SYN + MV_VSW); }
+/* VO-6's CONS: one of its 21 by the knob (mv_index), named as the unit names them. */
+static const char *const vo6_cons[21] = {"-", "B", "D", "F", "G", "H", "J", "K", "L", "M", "N", "P", "R", "RR", "S", "SJ", "T", "TJ", "TH", "V", "Z"};
+static bool is_cons(int m, int id) { return m == MT_VO6 && id == P_SYN + MV_CONS; }
 static bool is_listed(int m, int id) { return (m == MT_STAT && (id == 0 || id == 4)) || (m == MT_PAR && (id == 0 || id == 2 || id == 4)); }
 static bool is_dyn_ratio(int m, int id) { return m == MT_DYN && (id == 0 || id == 4); }
 static double dyn_ratio(int id, int32_t w) { const double x = w / 8388608.0; return id ? 4 * x * x : 2 * x; }
@@ -1375,6 +1379,7 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
       else if (ms_ens_steps[st].semi) snprintf(out, cap, "%+d st", ms_ens_steps[st].semi);
       else snprintf(out, cap, "OFF");
    } else if (is_onoff(m, id)) snprintf(out, cap, "%s", knob_word(v) >= 0x400000 ? "ON" : "OFF");
+   else if (is_cons(m, id)) snprintf(out, cap, "%s", vo6_cons[mv_index(knob_word(v))]);
    else if (is_listed(m, id)) ratio_text(out, cap, mf_ratio_of(knob_word(v)) / 1048576.0, true);
    else if (is_dyn_ratio(m, id)) {
       const char *fix = dyn_fix(id, knob_word(v));
@@ -1459,6 +1464,10 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
    if (is_onoff(m, id)) {
       if (!strcasecmp(text, "on")) { *v = 127; return true; }
       if (!strcasecmp(text, "off")) { *v = 0; return true; }
+   }
+   if (is_cons(m, id)) {   /* the first knob value of that consonant */
+      const int i = match(text, vo6_cons, 21);
+      if (i >= 0) { *v = (128 * i + 20) / 21; return true; }
    }
    double x;
    const int kind = parse_number(text, &x);

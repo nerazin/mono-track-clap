@@ -57,9 +57,12 @@
 #define N 88200
 enum { SYN = 0, AMP = 8, FILT = 16, EFX = 24, DTIM = 27, LFO = 32, LEVEL = 56, LPKEY, HPKEY, BEND, MTUNE, POLY, TRIG_SYN, TRIG_FILT, TRIG_LFO, LOCK_END, ASSIGN,   /* ASSIGN: VEL 1, VEL 2, KEY 1, KEY 2, each PAGE DEST ADD */
        BANK = ASSIGN + 12, PAT_NOW, NUMBER };
-static const char *const ids[15] = {"sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn",
-   "thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger"};
+#define MACHINES 16
+static const char *const ids[MACHINES] = {"sin", "nois", "saw", "puls", "ens", "fmstat", "fmpar", "fmdyn",
+   "thru", "reverb", "chorus", "dynamix", "ringmod", "phaser", "flanger", "vo6"};
 #define FX0 8   /* the first FX machine */
+#define FX1 15  /* one past the last */
+#define IS_FX(m) ((m) >= FX0 && (m) < FX1)
 
 typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_param_mod_t mo; clap_event_note_t n; } Event;
 typedef struct { clap_input_events_t api; Event v[NPARAM + 4]; uint32_t n; } Events;
@@ -420,10 +423,10 @@ int main(int argc, char **argv) {
    const clap_plugin_entry_t *entry = dlsym(lib, "clap_entry");
    CHECK(entry && entry->init(path), "entry");
    factory = entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
-   CHECK(factory && factory->get_plugin_count(factory) == 16, "fifteen machines and SUPER (tests/super_test.c)");
+   CHECK(factory && factory->get_plugin_count(factory) == MACHINES + 1, "sixteen machines and SUPER (tests/super_test.c)");
 
    static const char *const pages[8] = {"SYN", "AMP", "FILT", "EFX", "LFO1", "LFO2", "LFO3", "TRACK"};
-   for (int m = 0; m < 15; ++m) {
+   for (int m = 0; m < MACHINES; ++m) {
       const clap_plugin_t *p = create(m);
       const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
       const clap_plugin_remote_controls_t *rc = p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS);
@@ -766,7 +769,7 @@ int main(int argc, char **argv) {
             }
             e->destroy(e);
          }
-         for (int m = 0; m < 15; ++m) {   /* every one of SYN, AMP, FILT and EFX: which have one */
+         for (int m = 0; m < MACHINES; ++m) {   /* every one of SYN, AMP, FILT and EFX: which have one */
             const clap_plugin_t *e = create(m);
             const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
             for (int id = 0; id < LFO; ++id) {
@@ -782,7 +785,7 @@ int main(int argc, char **argv) {
                }
                const bool page = id >= AMP && id != AMP + 6 && id != FILT + 2 && id != FILT + 3;   /* all but PAN, HPQ, LPQ */
                static const uint8_t synth[8] = {0x80, 0x03, 0xf7, 0xbf, 0xf8, 0xee, 0xea, 0xee};   /* all but STON, PWRS, the ratios and intervals, UNIX on SAW, SUB on PULS */
-               CHECK(ens || !strchr(t, '(') == !(page || (m >= FX0 && id < 8 && has[m - FX0][id]) || (m < FX0 && id < 8 && synth[m] >> id & 1)), "machine %d knob %d: '%s'", m, id, t);
+               CHECK(ens || !strchr(t, '(') == !(page || (IS_FX(m) && id < 8 && has[m - FX0][id]) || (!IS_FX(m) && id < 8 && (m == 15 ? 0x80 : synth[m]) >> id & 1)), "machine %d knob %d: '%s'", m, id, t);
             }
             e->destroy(e);
          }
@@ -937,7 +940,7 @@ int main(int argc, char **argv) {
          };
          static const double at[5] = {0, 32, 64, 96, 127};
          double v;
-         for (int m = 0; m < 15; ++m) {
+         for (int m = 0; m < MACHINES; ++m) {
             const clap_plugin_t *e = create(m);
             const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
             for (int key = 0; key < 2; ++key) {
@@ -1087,7 +1090,7 @@ int main(int argc, char **argv) {
          };
          static const double at[5] = {0, 32, 64, 96, 127};
          double v;
-         for (int m = 0; m < 15; ++m) {
+         for (int m = 0; m < MACHINES; ++m) {
             const clap_plugin_t *e = create(m);
             const clap_plugin_params_t *pe = e->get_extension(e, CLAP_EXT_PARAMS);
             for (unsigned i = 0; i < sizeof unit / sizeof unit[0]; ++i)
@@ -1980,31 +1983,31 @@ int main(int argc, char **argv) {
          sr[i] = (float)(0.3 * sin(2 * M_PI * 277 * i / 44100.0));
          xl[i] = xr[i] = (float)(0.5 * sin(2 * M_PI * 1000 * i / 44100.0));
       }
-      for (int m = 0; m < 15; ++m) {
+      for (int m = 0; m < MACHINES; ++m) {
          const clap_plugin_t *p = create(m);
          const clap_plugin_audio_ports_t *ap = p->get_extension(p, CLAP_EXT_AUDIO_PORTS);
          const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
          const clap_plugin_latency_t *lat = p->get_extension(p, CLAP_EXT_LATENCY);
-         const uint32_t ins = m < FX0 ? 0 : m == FX0 + 4 ? 2 : 1;
+         const uint32_t ins = !IS_FX(m) ? 0 : m == FX0 + 4 ? 2 : 1;
          CHECK(ap->count(p, true) == ins && ap->count(p, false) == 1, "machine %d ports", m);
          for (uint32_t i = 0; i < ins; ++i) {
             clap_audio_port_info_t info;
             CHECK(ap->get(p, i, true, &info) && info.id == i && info.channel_count == 2 && !!(info.flags & CLAP_AUDIO_PORT_IS_MAIN) == !i, "machine %d input %u", m, i);
          }
          const clap_plugin_descriptor_t *d = factory->get_plugin_descriptor(factory, (uint32_t)m);
-         CHECK(!strcmp(d->features[0], m < FX0 ? CLAP_PLUGIN_FEATURE_INSTRUMENT : CLAP_PLUGIN_FEATURE_AUDIO_EFFECT), "machine %d features", m);
+         CHECK(!strcmp(d->features[0], !IS_FX(m) ? CLAP_PLUGIN_FEATURE_INSTRUMENT : CLAP_PLUGIN_FEATURE_AUDIO_EFFECT), "machine %d features", m);
          clap_param_info_t info;
-         CHECK(pa->get_info(p, AMP + 2, &info) && info.default_value == (m < FX0 ? 64 : 127), "machine %d DEC default", m);
+         CHECK(pa->get_info(p, AMP + 2, &info) && info.default_value == (!IS_FX(m) ? 64 : 127), "machine %d DEC default", m);
          for (int k = LPKEY; k <= HPKEY; ++k) {   /* as a cleared kit has them, whatever the machine */
             double v = -1;
             CHECK(pa->get_info(p, (uint32_t)k, &info) && info.default_value == 1 && pa->get_value(p, (clap_id)k, &v) && v == 1, "machine %d key tracking %d: %g", m, k, v);
          }
-         p->activate(p, 44100, 1, 512); CHECK(lat->get(p) == (m < FX0 ? 0u : 16u), "machine %d latency %u", m, lat->get(p)); p->deactivate(p);
-         p->activate(p, 48000, 1, 512); CHECK(lat->get(p) > (m < FX0 ? 0u : 16u) && lat->get(p) < 250, "machine %d latency at 48: %u", m, lat->get(p)); p->deactivate(p);
+         p->activate(p, 44100, 1, 512); CHECK(lat->get(p) == (!IS_FX(m) ? 0u : 16u), "machine %d latency %u", m, lat->get(p)); p->deactivate(p);
+         p->activate(p, 48000, 1, 512); CHECK(lat->get(p) > (!IS_FX(m) ? 0u : 16u) && lat->get(p) < 250, "machine %d latency at 48: %u", m, lat->get(p)); p->deactivate(p);
          p->destroy(p);
       }
       in_l = sl; in_r = sr;
-      for (int m = FX0; m < 15; ++m)
+      for (int m = FX0; m < FX1; ++m)
          for (int rt = 0; rt < 2; ++rt) {   /* the input passes with no note, from the start, and stays */
             render(m, NULL, 0, -1, 0, rt ? 48000 : 44100, l, r, N);
             CHECK(rms(l, 30000, N) > 0.01 && rms(r, 30000, N) > 0.01, "machine %d rate %d: %g %g", m, rt, rms(l, 30000, N), rms(r, 30000, N));
@@ -2042,7 +2045,7 @@ int main(int argc, char **argv) {
       in_l = in_r = NULL;
       /* key tracking is on, and changes nothing until the first note: a new effect starts on note 0. One of a state saved before
        * 0.15.0 starts on C4 and is saved as it came */
-      for (int m = FX0; m < 15; ++m) {
+      for (int m = FX0; m < FX1; ++m) {
          enum { NEW, OFF, OLD, OLD_AGAIN, OLD_OFF, KINDS };
          double low[KINDS], played[KINDS];
          Buffer old = {{0}, 0, 0};
@@ -2150,6 +2153,32 @@ int main(int argc, char **argv) {
       }
       render(FX0 + 1, NULL, 0, 60, 1000, 44100, l, r, N);   /* no input buffer: silence */
       CHECK(rms(l, 0, N) == 0, "REVERB without input: %g", rms(l, 0, N));
+   }
+
+   {  /* VO-6: a vowel on a note, a consonant in front of it by CONS, its knobs' names as the unit shows them */
+      const clap_plugin_t *p = create(15);
+      const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
+      char t[64];
+      double v = -1;
+      CHECK(pa->value_to_text(p, SYN + 4, 0, t, sizeof t) && !strcmp(t, "-"), "CONS 0: '%s'", t);
+      CHECK(pa->value_to_text(p, SYN + 4, 7, t, sizeof t) && !strcmp(t, "B"), "CONS 7: '%s'", t);
+      CHECK(pa->value_to_text(p, SYN + 4, 127, t, sizeof t) && !strcmp(t, "Z"), "CONS 127: '%s'", t);
+      CHECK(pa->text_to_value(p, SYN + 4, "rr", &v) && pa->value_to_text(p, SYN + 4, v, t, sizeof t) && !strcmp(t, "RR")
+            && pa->value_to_text(p, SYN + 4, v - 1, t, sizeof t) && !strcmp(t, "R"), "RR typed: %g", v);
+      CHECK(pa->value_to_text(p, SYN + 2, 96, t, sizeof t) && !strcmp(t, "ON") && pa->value_to_text(p, SYN + 2, 10, t, sizeof t) && !strcmp(t, "OFF"), "V-SW: '%s'", t);
+      clap_param_info_t info;
+      CHECK(pa->get_info(p, SYN + 2, &info) && info.default_value == 96 && !strcmp(info.name, "V-SW"), "V-SW's default: %g", info.default_value);
+      p->destroy(p);
+      static float l2[N], r2[N];
+      const Set hold[] = {{AMP + 2, 127}};
+      render(15, hold, 1, 48, N, 44100, l, r, N);
+      CHECK(rms(l, N / 2, N) > 1e-3, "a vowel: %g", rms(l, N / 2, N));
+      const Set s[] = {{AMP + 2, 127}, {SYN + 4, 90}, {SYN + 5, 127}};   /* S, as long as it gets */
+      render(15, s, 3, 48, N, 44100, l2, r2, N);
+      CHECK(diff(l, l2, 0, N / 4) > 1e-4, "a consonant in front of it: %g", diff(l, l2, 0, N / 4));
+      const Set other[] = {{AMP + 2, 127}, {SYN, 20}, {SYN + 1, 110}};
+      render(15, other, 3, 48, N, 44100, l2, r2, N);
+      CHECK(diff(l, l2, N / 2, N) > 1e-4, "VOC1 and VOC2 make another vowel: %g", diff(l, l2, N / 2, N));
    }
 
    /* speed */

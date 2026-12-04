@@ -1,11 +1,11 @@
 # Mono Track
 
-A whole track of the Elektron Monomachine around fifteen of its machines, as
-CLAP plug-ins for Bitwig (macOS, universal binary): eight instruments around
+A whole track of the Elektron Monomachine around sixteen of its machines, as
+CLAP plug-ins for Bitwig (macOS, universal binary): nine instruments around
 synth machines, and seven audio effects around all of its FX machines. Each
 one is the machine with everything the unit puts after it: EQ, filter with key
 tracking and its envelope, DIST, the AMP envelope, SRR, the tempo-synced delay,
-LEVEL, and the three LFOs. A sixteenth, Mono Track SUPER, is six such tracks at
+LEVEL, and the three LFOs. A seventeenth, Mono Track SUPER, is six such tracks at
 once, mixed as the unit's two DSPs mix them.
 
 The DSP is a fixed-point C port of Monomachine OS 1.32B, written from its
@@ -28,6 +28,7 @@ The bundle `Mono Track.clap` holds:
 | Mono Track FM+ STAT | FM+ STAT |
 | Mono Track FM+ PAR | FM+ PAR |
 | Mono Track FM+ DYN | FM+ DYN |
+| Mono Track VO-6 | VO-6, the voice machine: vowels and consonants |
 | Mono Track FX THRU | THRU: the input, through the track |
 | Mono Track FX REVERB | REVERB |
 | Mono Track FX CHORUS | CHORUS |
@@ -40,6 +41,25 @@ The bundle `Mono Track.clap` holds:
 Each is monophonic, as a Monomachine track is, until POLY is on. Each has 128
 patterns, A01 to H16, of up to 64 steps with trigs and parameter locks, and an
 editor window that shows the one playing.
+
+## VO-6
+
+The unit's voice machine (0.26.0): a pulse and noise through four formants, with a consonant in front of the vowel
+at each trig. Its SYN knobs:
+
+- **VOC1, VOC2**: the first and second formant, which between them make the vowel.
+- **V-SW**: ON from 64 up, the vowel sounds after the consonant; OFF, it is cut short, for words that end on a
+  consonant. With no consonant the vowel sounds either way.
+- **VOIC**: from a voice (the pulse) to a whisper (noise).
+- **CONS**: the consonant, one of `-` (none), B, D, F, G, H, J, K, L, M, N, P, R, RR, S, SJ, T, TJ, TH, V, Z. The
+  knob's value is shown as its name, and a name can be typed.
+- **CLEN, CVOL**: the consonant's length and volume, for those that have them.
+- **TUNE**.
+
+A trig starts the consonant; while it sounds, the formants and the pitch stay where the last vowel left them. The
+machine follows the track's AMP envelope: once that has fallen away, the vowel does too. Its tables are built from
+formulas: the formants' input gains are those of two-pole resonators of 50, 75, 100 and 150 Hz bandwidth whose
+peak sits at the asked frequency, scaled to a noise gain of 1 (one entry of 6,272 is one LSB off and corrected).
 
 ## The FX machines
 
@@ -98,7 +118,7 @@ adds what only the unit's two DSPs do together:
     of the group; on 4-6 it is all of tracks 1-3 and the earlier ones of 4-6. A track that also goes out to the
     bus it reads replaces it: an insert.
 - **ROUTING**: NORMAL; AB=MIX, all three buses summed on A/B; 6xMONO, track n alone on output n, A to F.
-- **MACHINE** (per track): any of the fifteen. The track's SYN knobs take that machine's defaults; between an
+- **MACHINE** (per track): any of the fifteen that 0.25.0 had (VO-6 is not among them here; it is in Mono Super). The track's SYN knobs take that machine's defaults; between an
   instrument and an effect, AMP's DEC and REL go to 64 or to 127 (an effect is held open). In the editor the
   machine's name at the top left is a button: a click lists the fifteen, a click on one takes it, Up, Down and
   Return work as in the LFOs' lists, and a click elsewhere or Esc closes it.
@@ -775,6 +795,9 @@ the module ASSIGN, but on no remote-control page.
 | What | Checked against | Amount | Result |
 |---|---|---|---|
 | Whole DSP track, the 8 synth machines, from random block words | the firmware in a DSP56300 emulator | 115.2 M samples | 0 differ¹ |
+| VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the same | 920,000 blocks, 29.4 M samples | 0 differ¹ |
+| VO-6's tables as the formulas build them: the four formant gain curves and the level follower's logarithm | the firmware's tables | 6,528 entries | 0 differ |
+| VO-6 as the built plug-in, with random knobs, LFOs, notes, bends, tempo | the firmware through the host model | 160,000 blocks, 5.1 M samples | 0 differ¹ |
 | Whole DSP track, the 7 FX machines, from random block words and random input through the ADC | the same | 89.6 M samples | 0 differ¹ |
 | The CHORUS machine alone: every output sample and state word, both delay rings every 16 blocks | the same | 400,000 blocks | 0 differ |
 | The built plug-in, with random knobs, LFOs, notes, bends, tempo | the same | 35.8 M samples | 0 differ¹ |
@@ -814,6 +837,7 @@ Not verified for SUPER:
 
 **Not verified:**
 
+- Mono Track VO-6 (0.26.0) was not opened in a host.
 - It has not been compared with a real Monomachine. It was tried by hand in
   Bitwig on macOS, including the editor's trigs, locks, keyboard and trackpad,
   and in no other host.
@@ -890,7 +914,7 @@ alone, stop, POLY's chords and note-offs, an old trig's FILTER and LFO), version
 BANK's, NUMBER's and CHANGE's texts, the states that hold them (0.19.0's PATTERN split into BANK and NUMBER) and the bad ones
 refused, a change at the end, taken back, at once, by either parameter and both, in the block of the end, by modulation, at a start, a jump
 and a stop, and the next pattern's length and speed.
-It also checks that every value's text, typed back, reads the same: on all fifteen
+It also checks that every value's text, typed back, reads the same: on all sixteen
 machines, every parameter at 2,033 values, DEST under every PAGE; each machine's state
 round trip; and the effects: their ports, defaults and latency, that each passes its input
 with no note at 44.1 and 48 kHz, INP at 0, a note reopening a closed AMP, RINGMOD's

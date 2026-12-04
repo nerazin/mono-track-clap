@@ -37,12 +37,13 @@
 #include "cores/mono_reverb.h"
 #include "cores/mono_ringmod.h"
 #include "cores/mono_chorus.h"
+#include "cores/mono_vo6.h"
 
 #define MT_FRAMES 16
 
 enum { MT_SIN, MT_NOIS, MT_SAW, MT_PULS, MT_ENS, MT_STAT, MT_PAR, MT_DYN,
-       MT_THRU, MT_REVERB, MT_CHORUS, MT_DYNAMIX, MT_RINGMOD, MT_PHASER, MT_FLANGER, MT_MACHINES };
-#define MT_FX(m) ((m) >= MT_THRU)   /* an FX machine: it processes the track's input */
+       MT_THRU, MT_REVERB, MT_CHORUS, MT_DYNAMIX, MT_RINGMOD, MT_PHASER, MT_FLANGER, MT_VO6, MT_MACHINES };
+#define MT_FX(m) ((m) >= MT_THRU && (m) <= MT_FLANGER)   /* an FX machine: it processes the track's input */
 
 /* The block words a track uses (Monomachine main CPU -> DSP). */
 enum {
@@ -60,8 +61,8 @@ enum {
  * X:$50b (the headroom in front of the clipper) and whether it is mono (X:$50f
  * set: the right EQ and filter are skipped and AMP takes the left for both). */
 static const int32_t mt_headroom[MT_MACHINES] = {0x200000, 0x200000, 0x0a05bc, 0x19999a, 0x280000, 0x200000, 0x200000, 0x200000,
-   0x200000, 0x200000, 0x200000, 0x200000, 0x200000, 0x200000, 0x200000};
-static const uint8_t mt_stereo[MT_MACHINES] = {0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1};
+   0x200000, 0x200000, 0x200000, 0x200000, 0x200000, 0x200000, 0x200000, 0x19999a};
+static const uint8_t mt_stereo[MT_MACHINES] = {0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0};
 
 typedef struct {
    int machine;
@@ -74,6 +75,7 @@ typedef struct {
    MonoReverb reverb;
    MonoRingmod ringmod;
    MonoChorus chorus;
+   MonoVo6 vo6;
    int init;                    /* an FX machine's init routine is still to run (it reads the SYN words) */
    int32_t in[2][MT_FRAMES];    /* an FX machine's input for the next block, and RINGMOD's EXT */
    int32_t ext[2][MT_FRAMES];
@@ -92,7 +94,7 @@ static int32_t mt_fdecay[129];  /* the filter envelope's fall per block (Y:$141a
 
 static void mt_tables(void) {
    mc_tables(); md_tables(); sr_tables(); mf_tables(); ms_tables(); mg_tables();
-   mp_tables(); mfl_tables(); mx_tables(); mr_tables(); mq_tables(); mh_tables();
+   mp_tables(); mfl_tables(); mx_tables(); mr_tables(); mq_tables(); mh_tables(); mv_tables();
    for (int k = 0; k < 127; ++k) {   /* 1/64 x e^(-c k), to six decimals */
       const int64_t micro = (int64_t)floor(15625.0 * exp(-0.05647235686528125 * k) + 0.5);
       mt_fdecay[k] = (int32_t)((micro * 8388608 + 500000) / 1000000);
@@ -109,7 +111,7 @@ static void mt_reset(MonoTrack *t, int machine, int32_t word) {
    md_reset(&t->delay);
    sr_reset(&t->srr);
    mf_pitch_reset(&t->glide, word);
-   if (MT_FX(machine)) t->init = 1;
+   if (MT_FX(machine) || machine == MT_VO6) t->init = 1;   /* VO-6's init reads its knobs too */
    else if (machine >= MT_STAT) mf_init(&t->fm, machine - MT_STAT);
    else if (machine >= MT_SAW) ms_init(&t->sw, machine - MT_SAW);
    else mg_init(&t->gnd, machine);
@@ -277,6 +279,10 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
    /* the machine */
    int32_t x[2][MT_FRAMES];
    if (MT_FX(m)) mt_fx(t, syn, pitch, x);
+   else if (m == MT_VO6) {
+      if (t->init) { mv_init(&t->vo6, syn); t->init = 0; }
+      mv_block(&t->vo6, syn, ms_freq(pitch), t->amp.level, trig, x[0]);
+   }
    else if (m >= MT_STAT) mf_block(&t->fm, syn, pitch, trig, x[0]);
    else if (m >= MT_SAW) ms_block(&t->sw, syn, pitch, trig, x[0]);
    else mg_block(&t->gnd, syn, pitch, x);

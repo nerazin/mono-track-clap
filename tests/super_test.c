@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
    const clap_plugin_entry_t *entry = dlsym(lib, "clap_entry");
    CHECK(entry && entry->init(argv[1]), "entry");
    factory = entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
-   CHECK(factory && factory->get_plugin_count(factory) == 16, "sixteen plug-ins");
+   CHECK(factory && factory->get_plugin_count(factory) == 17, "seventeen plug-ins");
 
    {  /* parameters */
       const clap_plugin_t *p = create(44100);
