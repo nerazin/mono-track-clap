@@ -35,11 +35,13 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_19_0
+#define MTEditorView MonoTrackEditorView_0_20_0
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_MAX = 160 };
-/* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs. */
-enum { S_VEL = 5, S_KEY = 6 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_MAX = 160 };
+/* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
+enum { S_VEL = 5, S_KEY = 6, S_PAT = 7 };
+static const CGFloat kCellW = 28, kCellH = 22;   /* the grid's cells */
+static void patternName(int k, char t[4]) { snprintf(t, 4, "%c%02d", 'A' + k / 16, k % 16 + 1); }
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
 
 static const char *const kSection[4] = {NULL, "AMP", "FILT", "EFX"};   /* the first section is titled with the machine */
@@ -293,7 +295,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint32_t _noteSeen[UI_STEPS];
    int _page;           /* the page the pads show */
    BOOL _pageSel;       /* it is selected, by a right-click: its CPY and PST are shown */
-   int _setup;          /* the setup window open: 0 VEL, 1 KEY, -1 none */
+   int _setup;          /* the setup window open: 0 VEL, 1 KEY, 2 the patterns' grid, -1 none */
+   int _grid, _cursor, _gridHover;   /* the grid: its control, the pattern CPY and PST act on, the one under the pointer or -1 */
+   uint64_t _has[2];    /* the patterns with something, as last looked at, */
+   NSTimeInterval _hasAt;   /* and when to look again */
    int _hover;          /* the control whose value (or the size sign) is under the mouse, or -1 */
    NSMenu *_menu;       /* the size sign's, while it is open */
    int _list, _listId, _listNow, _listRow;   /* a list open on control _list, for parameter _listId: the value shown, the line under the pointer, */
@@ -351,7 +356,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = _list = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _pendId = _list = _gridHover = -1;
    _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -373,8 +378,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    CGFloat ry = 12;
    const CGFloat rowH = 53;
    [self add:C_SLIDER id:P_LEVEL section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"TRK LV"]; ry += rowH;
-   [self add:C_SETUP id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"VEL"]; ry += rowH;
-   [self add:C_SETUP id:1 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"KEY"]; ry += rowH;
+   [self add:C_SETUP id:0 section:0 rect:NSMakeRect(rx, ry, 62, 44) label:"VEL"];   /* the first is titled ASSIGN for both */
+   [self add:C_SETUP id:1 section:0 rect:NSMakeRect(rx + 66, ry, 62, 44) label:"KEY"]; ry += rowH;
+   [self add:C_PATTERN id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"PATTERN"]; ry += rowH;
    [self add:C_SLIDER id:P_BEND section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"BEND"]; ry += rowH;
    [self add:C_SLIDER id:P_MTUNE section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"MAST TUN"]; ry += rowH;
    [self add:C_SWITCH id:P_POLY section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"POLY"]; ry += rowH;
@@ -409,6 +415,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
               rect:NSMakeRect(r.origin.x + 8 + 54 * (k % 3), r.origin.y + 42 + 104 * (k / 3), 54, 104) label:NULL];
       [self add:C_CLOSE id:w section:S_VEL + w rect:NSMakeRect(NSMaxX(r) - 28, r.origin.y + 4, 22, 22) label:NULL];
    }
+   /* the patterns' grid: banks A-H down, 1-16 across, CPY and PST under it */
+   const NSRect pw = [self setupRect:2];
+   [self add:C_CLOSE id:2 section:S_PAT rect:NSMakeRect(NSMaxX(pw) - 28, pw.origin.y + 4, 22, 22) label:NULL];
+   _grid = _n;
+   [self add:C_GRID id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 8, pw.origin.y + 38, 22 + 16 * kCellW, 8 * kCellH) label:NULL];
+   [self add:C_GCOPY id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 32, NSMaxY(pw) - 30, 30, 18) label:"CPY"];
+   [self add:C_GPASTE id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 66, NSMaxY(pw) - 30, 30, 18) label:"PST"];
    const NSRect key = [self setupRect:1];
    [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 70, 64, 44) label:"HPF"];
    [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 174, 64, 44) label:"LPF"];
@@ -427,7 +440,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (int)paramOf:(const Ctl *)c { return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id; }
 - (double)base:(int)ident { double v = 0; _params->get_value(_p, (clap_id)ident, &v); return v; }
 /* A setup window, over the LFO page, its right edge by the track column. */
-- (NSRect)setupRect:(int)w { const CGFloat width = w ? 254 : 178; return NSMakeRect(1214 - width, 12, width, 254); }   /* over the tabs too, and down to the panels' bottom */
+- (NSRect)setupRect:(int)w { const CGFloat width = w == 2 ? 484 : w ? 254 : 178;   /* the grid covers EFX too */ return NSMakeRect(1214 - width, 12, width, 254); }   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
 - (BOOL)visible:(const Ctl *)c { return c->section < S_VEL || c->section - S_VEL == _setup; }
 - (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&[self pat]->lock[step][ident], memory_order_relaxed); }
@@ -522,7 +535,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    fillRound(NSOffsetRect(NSInsetRect(w, -2, -2), 0, 3), 10, C(DARK, 0.7));   /* a shadow, so the window reads as on top */
    fillRound(w, 8, C(PANEL, 1));
    strokeRound(w, 8, 1, C(MUTED, 1));
-   drawText(_setup ? "KEY SETUP" : "VEL SETUP", NSMakeRect(w.origin.x + 12, w.origin.y + 8, 140, 15), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
+   drawText(_setup == 2 ? "PATTERN" : _setup ? "KEY SETUP" : "VEL SETUP", NSMakeRect(w.origin.x + 12, w.origin.y + 8, 140, 15), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
    [C(LINE, 1) setFill];
    NSRectFill(NSMakeRect(w.origin.x + 1, w.origin.y + 29, w.size.width - 2, 1));
    for (int i = 0; i < _n; ++i)
@@ -541,7 +554,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_KEEP: [self drawKeep:c]; break;
       case C_PAD: [self drawPad:c]; break;
       case C_CLEAR: [self drawClear:c]; break;
-      case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: [self drawCopyButton:c index:i]; break;
+      case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: [self drawCopyButton:c index:i]; break;
+      case C_PATTERN: [self drawPatternButton:c]; break;
+      case C_GRID: [self drawGrid:c]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
       case C_REC: case C_ERASE: [self drawRec:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
@@ -552,15 +567,81 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       }
    }
 }
-/* VEL and KEY: a button that opens its setup window, lit while it is open. */
+/* VEL and KEY under ASSIGN: a button that opens its setup window, lit while it is open. */
 - (void)drawSetupButton:(const Ctl *)c {
    const BOOL open = _setup == c->id;
+   const NSRect box = [self boxOf:c];
+   if (c->id == 0) drawText("ASSIGN", NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   if (open) fillRound(box, 5, C(VALUE, 1));
+   else strokeRound(box, 5, 1, C(MUTED, 0.8));
+   drawText(c->label, NSMakeRect(box.origin.x, box.origin.y + 4, box.size.width, 15), 11, NSFontWeightSemibold,
+            open ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+}
+/* ---- the patterns ----------------------------------------------------------- */
+
+- (int)patNow { return atomic_load_explicit(&_ui->cur, memory_order_relaxed); }
+- (int)patNext { return atomic_load_explicit(&_ui->next, memory_order_relaxed); }
+/* PATTERN: the one playing, and the one waiting for its end; lit while the grid is open. */
+- (void)drawPatternButton:(const Ctl *)c {
+   const BOOL open = _setup == 2;
    const NSRect box = [self boxOf:c];
    drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    if (open) fillRound(box, 5, C(VALUE, 1));
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
-   drawText("SETUP", NSMakeRect(box.origin.x, box.origin.y + 4, box.size.width, 15), 11, NSFontWeightSemibold,
-            open ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+   char now[4], next[4], t[16];
+   patternName([self patNow], now);
+   patternName([self patNext], next);
+   if ([self patNext] != [self patNow]) snprintf(t, sizeof t, "%s \u2192 %s", now, next);
+   else snprintf(t, sizeof t, "%s", now);
+   drawText(t, NSMakeRect(box.origin.x, box.origin.y + 4, box.size.width, 15), 11, NSFontWeightSemibold, open ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+}
+- (BOOL)has:(int)k { return _has[k >> 6] >> (k & 63) & 1; }
+/* Which patterns have something: looked at while the grid is open, four times a second, the scan being 128 patterns long. */
+- (void)followPatterns {
+   if (_setup != 2 || CACurrentMediaTime() < _hasAt) return;
+   _hasAt = CACurrentMediaTime() + 0.25;
+   _has[0] = _has[1] = 0;
+   for (int k = 0; k < UI_PATTERNS; ++k)
+      if (mt_ui_pattern_has(_p, k)) _has[k >> 6] |= 1ull << (k & 63);
+}
+- (NSRect)cellRect:(int)k { const NSRect r = _c[_grid].r; return NSMakeRect(r.origin.x + 22 + k % 16 * kCellW, r.origin.y + k / 16 * kCellH, kCellW, kCellH); }
+- (int)cellAt:(NSPoint)pt {
+   const NSRect r = _c[_grid].r;
+   if (_setup != 2 || !NSPointInRect(pt, r) || pt.x < r.origin.x + 22) return -1;
+   return 16 * (int)((pt.y - r.origin.y) / kCellH) + (int)((pt.x - r.origin.x - 22) / kCellW);
+}
+/* Each cell: lit, the one playing; filled, one with something; outlined in pulses, the one waiting; in blue, the one CPY and PST
+ * act on. */
+- (void)drawGrid:(const Ctl *)c {
+   const int now = [self patNow], next = [self patNext];
+   for (int row = 0; row < 8; ++row) {
+      const char bank[2] = {(char)('A' + row), 0};
+      drawText(bank, NSMakeRect(c->r.origin.x, c->r.origin.y + row * kCellH + 4, 16, 14), 11, NSFontWeightSemibold, C(MUTED, 1), NSTextAlignmentCenter);
+   }
+   for (int k = 0; k < UI_PATTERNS; ++k) {
+      const NSRect cell = NSInsetRect([self cellRect:k], 2, 2);
+      const BOOL has = [self has:k];
+      if (k == now) fillRound(cell, 4, C(VALUE, 1));
+      else if (has) fillRound(cell, 4, C(MUTED, 0.45));
+      else strokeRound(cell, 4, 1, C(LINE, 1));
+      if (k == next && next != now) strokeRound(NSInsetRect(cell, -1, -1), 5, 2, C(VALUE, [self pulse]));
+      if (k == _cursor) strokeRound(NSInsetRect(cell, -1.5, -1.5), 5, 1.5, C(PLUME, 1));
+      else if (k == _gridHover && k != now) strokeRound(cell, 4, 1, C(TEXT, 0.7));
+      char num[3];
+      snprintf(num, sizeof num, "%d", k % 16 + 1);
+      drawText(num, NSMakeRect(cell.origin.x, cell.origin.y + 3, cell.size.width, 12), 9, NSFontWeightSemibold,
+               k == now ? C(DARK, 1) : has ? C(TEXT, 1) : C(MUTED, 0.7), NSTextAlignmentCenter);
+   }
+}
+- (void)moveCursor:(int)k {
+   if (k < 0 || k >= UI_PATTERNS || k == _cursor) return;
+   _cursor = k;
+   [self tick:nil];
+}
+/* PATTERN set, one host gesture: stopped it plays at once, else as PATTERN AT ONCE says. */
+- (void)pickPattern:(int)k {
+   [self showSetup:-1];
+   mt_ui_set(_p, P_PATTERN, k);
 }
 
 - (void)drawTitle:(const Ctl *)c {
@@ -761,10 +842,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       const int k = [self listRowAt:[self convertPoint:e.locationInWindow fromView:nil]];
       if (k != _listRow) { _listRow = k; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
    } else [self hoverAt:e];
+   const int k = [self cellAt:[self convertPoint:e.locationInWindow fromView:nil]];
+   if (k != _gridHover) { _gridHover = k; [self tick:nil]; }
 }
 - (void)mouseExited:(NSEvent *)e {
    (void)e;
    [self setHover:-1];
+   _gridHover = -1;
    if (!_pinLoose) return;
    [self pinTo:-1 dest:0];   /* outside it is over nothing */
    [NSCursor.arrowCursor set];
@@ -920,7 +1004,7 @@ static const CGFloat kListRow = 18;
 - (BOOL)switchOn:(const Ctl *)c { return c->kind == C_KEYS ? _keys : [self base:c->id] >= 0.5; }
 /* What a click on a control presses. A button drawn under its name is its box alone: the name is never part of it (the user,
  * 2026-12-03, for every button to come too). The drawing takes its box from here as well. */
-- (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_KEYS || (c->kind == C_SWITCH && c->section != 1); }
+- (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_PATTERN || c->kind == C_KEYS || (c->kind == C_SWITCH && c->section != 1); }
 - (NSRect)boxOf:(const Ctl *)c {
    if (![self titled:c]) return c->r;
    return NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
@@ -975,13 +1059,17 @@ static const CGFloat kListRow = 18;
    return (atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> step & 1) || [self stepPages:step];
 }
 /* The same for a page, above the page buttons: shown while it is selected. */
-- (BOOL)copyButtonShown:(const Ctl *)c { return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : _pageSel; }
+- (BOOL)copyButtonShown:(const Ctl *)c {
+   return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : c->kind == C_GCOPY || c->kind == C_GPASTE || _pageSel;
+}
 /* An empty step or page has nothing to copy, so it cannot replace what is on the clipboard. */
 - (BOOL)copyButtonEnabled:(const Ctl *)c {
    switch (c->kind) {
    case C_COPY: return [self stepHasContent:[self stepOf:c->id]];
    case C_PASTE: return _ui->clip_full;
    case C_PCOPY: return !mt_ui_page_empty(_p, _page);
+   case C_GCOPY: return mt_ui_pattern_has(_p, _cursor);
+   case C_GPASTE: return _ui->pat_full;
    default: return _ui->page_full;
    }
 }
@@ -1172,6 +1260,12 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    [self.window invalidateCursorRectsForView:self];
    if (_setup >= 0) [self setNeedsDisplayInRect:NSInsetRect([self setupRect:_setup], -6, -6)];
    _setup = w;
+   if (w == 2) {   /* the grid starts on the pattern playing */
+      _cursor = [self patNow];
+      _gridHover = -1;
+      _hasAt = 0;
+      [self followPatterns];
+   }
    if (w >= 0) {
       [self setNeedsDisplayInRect:NSInsetRect([self setupRect:w], -6, -6)];
       for (int i = 0; i < _n; ++i)
@@ -1374,8 +1468,15 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_KEYS: return mix(mix(h, _keys), [self keysReach]);
    case C_KEEP: return mix(h, [self keepable]);
    case C_SETUP: return mix(h, _setup == c->id);
+   case C_PATTERN: return mix(mix(mix(h, _setup == 2), [self patNow]), [self patNext]);
+   case C_GRID: {
+      const int next = [self patNext];
+      h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
+      for (int w = 0; w < 4; ++w) h = mix(h, (double)(uint32_t)(_has[w >> 1] >> (32 * (w & 1))));   /* whole in a double */
+      return h;
+   }
    case C_CLEAR: return mix(mix(h, [self canClear]), [self keysReach]);
-   case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: {
+   case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: {
       const BOOL shown = [self copyButtonShown:c];
       return mix(mix(h, shown), shown ? [self copyButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
    }
@@ -1414,6 +1515,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (n != _noteSeen[t]) { _noteSeen[t] = n; _noteAt[t] = CACurrentMediaTime(); }
    }
    [self followLfos];
+   [self followPatterns];
    for (int i = 0; i < _n; ++i) {
       if (![self visible:&_c[i]]) continue;
       const uint64_t s = [self signature:&_c[i]];
@@ -1455,6 +1557,18 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (e.keyCode == 36 || e.keyCode == 76) {
          if (e.isARepeat) return nil;
          if (_listRow >= 0) [self pick:_listRow]; else [self closeList];
+         return nil;
+      }
+   }
+   if (_setup == 2 && _list < 0 && !_field && !(e.modifierFlags & mods) && self.window && e.window == self.window) {   /* the grid's: the arrows and Return */
+      const int dx = e.keyCode == 123 ? -1 : e.keyCode == 124 ? 1 : 0, dy = e.keyCode == 126 ? -1 : e.keyCode == 125 ? 1 : 0;
+      if (dx || dy) {
+         const int col = _cursor % 16 + dx, row = _cursor / 16 + dy;   /* it stops at the edges */
+         [self moveCursor:16 * (row < 0 ? 0 : row > 7 ? 7 : row) + (col < 0 ? 0 : col > 15 ? 15 : col)];
+         return nil;
+      }
+      if (e.keyCode == 36 || e.keyCode == 76) {
+         if (!e.isARepeat) [self pickPattern:_cursor];
          return nil;
       }
    }
@@ -1723,7 +1837,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (int)hit:(NSPoint)pt {
    for (int i = 0; i < _n; ++i) {
       if (_c[i].kind == C_TITLE || ![self visible:&_c[i]]) continue;
-      if (_setup >= 0 && _c[i].section < S_VEL && _c[i].kind != C_SETUP) continue;   /* an open window takes the mouse */
+      if (_setup >= 0 && _c[i].section < S_VEL && _c[i].kind != C_SETUP && _c[i].kind != C_PATTERN) continue;   /* an open window takes the mouse */
       if (((_c[i].kind >= C_COPY && _c[i].kind <= C_PASTE) || (_c[i].kind >= C_PCOPY && _c[i].kind <= C_PLOCKS)) && ![self copyButtonShown:&_c[i]]) continue;
       if (_c[i].kind == C_PAD) {
          const NSPoint o = NSMakePoint(NSMidX(_c[i].r), _c[i].r.origin.y + 49);
@@ -1850,6 +1964,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_pinLoose || (i >= 0 && _c[i].kind == C_TAB && _dragCtl < 0)) [self rightPin:pt];
    else if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
    else if (i >= 0 && _c[i].kind == C_PAGE && _dragCtl < 0) [self selectPage:_c[i].id];
+   else if (i >= 0 && _c[i].kind == C_GRID) [self moveCursor:[self cellAt:pt]];
    else if (i >= 0 && _c[i].kind == C_SIZE && _dragCtl < 0) [self openSizes:&_c[i]];
 }
 - (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
@@ -1895,7 +2010,23 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragCtl = i;
       break;
    case C_SETUP: [self showSetup:_setup == c->id ? -1 : c->id]; break;
+   case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
    case C_CLOSE: [self showSetup:-1]; break;
+   case C_GRID: {   /* a click picks one; ctrl-click, as right-click, only puts CPY and PST there */
+      const int k = [self cellAt:pt];
+      if (k < 0) break;
+      if (e.modifierFlags & NSEventModifierFlagControl) [self moveCursor:k];
+      else { [self pickPattern:k]; return; }
+      break;
+   }
+   case C_GCOPY: case C_GPASTE:
+      if ([self copyButtonEnabled:c]) {
+         if (c->kind == C_GCOPY) mt_ui_copy_pattern(_p, _cursor); else mt_ui_paste_pattern(_p, _cursor);
+         _hasAt = 0;
+         _flashCtl = i;
+         _flashAt = CACurrentMediaTime();
+      }
+      break;
    case C_SPEED: {
       MtPattern *q = [self pat];
       atomic_store_explicit(&q->speed, (int8_t)((atomic_load_explicit(&q->speed, memory_order_relaxed) + 1) & 3), memory_order_relaxed);

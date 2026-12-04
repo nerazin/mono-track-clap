@@ -89,7 +89,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.19.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.20.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -682,16 +682,21 @@ static void seq_step(Plugin *s, int step) {
 }
 /* The pattern PATTERN asks for, with its modulation. */
 static int pat_wanted(const Plugin *s) { return (int)lrint(clamp(value(s, P_PATTERN) + s->mod[P_PATTERN], 0, UI_PATTERNS - 1)); }
+/* What the editor shows: the pattern playing and the one waiting. */
+static void pat_publish(Plugin *s) {
+   atomic_store_explicit(&s->ui.cur, (uint8_t)s->seq.pat, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.next, (uint8_t)s->seq.next, memory_order_relaxed);
+}
 static void pat_play(Plugin *s, int k) {
    s->seq.pat = s->seq.next = k;
-   atomic_store_explicit(&s->ui.cur, (uint8_t)k, memory_order_relaxed);
+   pat_publish(s);
 }
 /* PATTERN moved (0x233cf8): stopped, the pattern changes now; playing, at the end of the one playing, as on the unit,
  * or with PATTERN AT ONCE now, placed as a jump places it. Asking for the one playing again takes a waiting change back. */
 static void seq_pattern(Plugin *s) {
    const int want = pat_wanted(s);
-   if (s->seq_clock != SEQ_STOPPED && value(s, P_PAT_NOW) < 0.5) { s->seq.next = want; return; }
-   if (want == s->seq.pat) { s->seq.next = want; return; }
+   if (s->seq_clock != SEQ_STOPPED && value(s, P_PAT_NOW) < 0.5) { s->seq.next = want; pat_publish(s); return; }
+   if (want == s->seq.pat) { s->seq.next = want; pat_publish(s); return; }
    pat_play(s, want);
    s->seq_again = s->seq_clock != SEQ_STOPPED;
 }
@@ -707,7 +712,7 @@ static void seq_run(Plugin *s, int64_t c, bool placed) {
    s->seq_clock = c;
    const MtPattern *next = &s->ui.pat[s->seq.next];
    const int was = s->seq.pat, step = mt_seq_clock(&s->seq, pat_speed(pat_now(s)), pat_length(next), pat_speed(next));
-   if (s->seq.pat != was) atomic_store_explicit(&s->ui.cur, (uint8_t)s->seq.pat, memory_order_relaxed);
+   if (s->seq.pat != was) pat_publish(s);
    if (step >= 0) seq_step(s, step);
    if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
    atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
@@ -1411,6 +1416,7 @@ static void params_flush(const clap_plugin_t *p, const clap_input_events_t *in, 
       const clap_event_header_t *h = in->get(in, i);
       if (h && (h->type == CLAP_EVENT_PARAM_VALUE || h->type == CLAP_EVENT_PARAM_MOD)) event(p->plugin_data, h);
    }
+   seq_pattern(p->plugin_data);   /* the editor's PATTERN too, which comes to no event */
    ui_flush(p->plugin_data, out);
 }
 static const clap_plugin_params_t params = {params_count, params_info, params_get, params_to_text, params_from_text, params_flush};
@@ -1588,6 +1594,7 @@ static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t con
       else pat_clear(&s->ui.pat[k]);
    }
    atomic_store_explicit(&s->ui.cur, (uint8_t)lrint(v[P_PATTERN]), memory_order_relaxed);
+   atomic_store_explicit(&s->ui.next, (uint8_t)lrint(v[P_PATTERN]), memory_order_relaxed);
    atomic_store_explicit(&s->pattern_loaded, true, memory_order_relaxed);
    atomic_store_explicit(&s->ui.rec, false, memory_order_relaxed);   /* what it recorded is not in this pattern */
    atomic_store_explicit(&s->rec_edited, false, memory_order_relaxed);
@@ -1839,6 +1846,20 @@ void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only) {
    }
    mt_ui_pattern_changed(p, locks_only ? "Paste Page Locks" : "Paste Page");
 }
+/* PATTERN's CPY and PST: a whole pattern, its trigs, locks, length and speed. The plug-in's own: the unit's pattern copy has
+ * its kit and pitches too, which here are no pattern's. */
+bool mt_ui_pattern_has(const clap_plugin_t *p, int k) { return pat_has(&((const Plugin *)p->plugin_data)->ui.pat[k]); }
+void mt_ui_copy_pattern(const clap_plugin_t *p, int k) {
+   Plugin *s = p->plugin_data;
+   pat_save(s, k, s->ui.pat_clip);   /* what a pin only hovers over is not copied */
+   s->ui.pat_full = 1;
+}
+void mt_ui_paste_pattern(const clap_plugin_t *p, int k) {
+   Plugin *s = p->plugin_data;
+   if (!s->ui.pat_full) return;
+   pat_load(&s->ui.pat[k], s->ui.pat_clip, MT_STEPS, 10, true);
+   mt_ui_pattern_changed(p, "Paste Pattern");
+}
 int mt_ui_bipolar(const clap_plugin_t *p, int id) { return bipolar(((const Plugin *)p->plugin_data)->machine, id); }
 int mt_ui_machine(const clap_plugin_t *p) { return ((const Plugin *)p->plugin_data)->machine; }
 int mt_ui_unused(const clap_plugin_t *p, int id) { return hidden(((const Plugin *)p->plugin_data)->machine, id); }
@@ -1941,6 +1962,7 @@ static const clap_plugin_t *factory_create(const clap_plugin_factory_t *f, const
    atomic_init(&s->pattern_loaded, false);
    for (int k = 0; k < UI_PATTERNS; ++k) pat_clear(&s->ui.pat[k]);
    atomic_init(&s->ui.cur, 0);
+   atomic_init(&s->ui.next, 0);
    atomic_init(&s->ui.step, -1);
    atomic_init(&s->ui.rec, false);
    atomic_init(&s->ui.erase, false);

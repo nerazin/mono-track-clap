@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
    MtPattern pat[UI_PATTERNS];                /* A01-H16 */
    _Atomic uint8_t cur;                       /* the one playing, which the editor shows and edits */
+   _Atomic uint8_t next;                      /* the one to play after it: cur unless a change waits for its end */
    _Atomic int8_t active[UI_LOCKS];           /* the lock sounding now, -1 for the kit value */
    _Atomic int step;                          /* the playing step, -1 when stopped */
    _Atomic float mod[NPARAM];                 /* the host's modulation amount */
@@ -52,6 +53,8 @@ typedef struct {
    int page_full;                   /* and the copied page */
    uint16_t page_trig;
    int8_t page_lock[UI_PAGE][UI_LOCKS];
+   int pat_full;                    /* and the copied pattern, as a state holds one */
+   uint8_t pat_clip[10 + UI_STEPS * UI_LOCKS];
    /* an LFO's pin on its way to a knob, main thread only: what is heard meanwhile is not saved */
    int pin;                         /* the LFO, or -1 */
    int pin_kit[2];                  /* PAGE and DEST as it was, */
@@ -84,6 +87,9 @@ bool mt_ui_precise(const clap_plugin_t *p, int id);   /* the knob reads in real 
 int mt_ui_beside(const clap_plugin_t *p, int id);     /* the parameter that such a text also comes from, or -1 */
 void mt_ui_text(const clap_plugin_t *p, int id, double v, double by, char *out, uint32_t cap);    /* as value_to_text; by: that parameter's value */
 bool mt_ui_value(const clap_plugin_t *p, int id, const char *text, double by, double *v);         /* as text_to_value */
+bool mt_ui_pattern_has(const clap_plugin_t *p, int k);   /* it has a trig, a lock, a length other than 16 or a speed other than 1X */
+void mt_ui_copy_pattern(const clap_plugin_t *p, int k);
+void mt_ui_paste_pattern(const clap_plugin_t *p, int k);   /* replaces all of it: one undo step */
 bool mt_ui_precise_hidden(void);          /* a setting, every instance's: no text in brackets but the unit's own */
 void mt_ui_hide_precise(bool hide);       /* and every instance's host reads its texts again */
 void mt_ui_set_length(const clap_plugin_t *p, int length);   /* fills pages it reaches, as the unit does */

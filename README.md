@@ -84,7 +84,7 @@ the same track as on the instruments.
 
 The top row is the unit's data pages: SYN, AMP, FILT, EFX and LFO1-3. The SYN page is titled
 with the machine's name, as the unit's OS names it, and an icon. The right
-column holds the track's settings, including VEL and KEY SETUP, and the bottom row 16 trigs: one page of the
+column holds the track's settings, including KIT ASSIGN's VEL and KEY SETUP and PATTERN, and the bottom row 16 trigs: one page of the
 pattern. Pressing an
 LFO tab and sliding across the others switches to each one under the pointer.
 The top-left corner shows, faintly, the name, the version and the commit the
@@ -123,7 +123,7 @@ at most 200 lines per process. Before 0.8.1, a missing font closed Bitwig's plug
 then returns no font for a few milliseconds, so since 0.8.6 the editor asks for each font once and keeps it; until then a
 skipped text could stay blank.
 
-Each edit of the pattern (a trig, a lock, CLR LOCKS, PST, PST LOCKS, SPEED, LEN) is a named step in the
+Each edit of the pattern (a trig, a lock, CLR LOCKS, PST, PST LOCKS, SPEED, LEN, a pattern's PST) is a named step in the
 host's undo list (CLAP's `clap.undo/4`, with a state snapshot), and a drag or a scroll is one step.
 The pattern is not made of parameters, so a host that rebuilds a plug-in from its undo history
 needs these steps. Bitwig does that after its plug-in host crashes. Before 0.8.1 the editor only marked the state dirty,
@@ -288,8 +288,19 @@ note only sets the pitch.
 
 Each instance has 128 patterns, A01 to H16, as the unit's eight banks of sixteen. A pattern holds its trigs, its locks, LEN
 and SPEED. The kit, every knob, is the instance's own and stays as it is when the pattern changes. The editor shows and edits the
-pattern playing. It has no pattern buttons yet: **PATTERN** is set from the host, in its device panel, on the TRACK remote-control
-page, by automation or by a modulator. **PATTERN AT ONCE** says when a new one starts:
+pattern playing.
+
+**PATTERN** picks the pattern. In the editor its button, in the right column, reads the pattern playing, and `A01 → A05` while a
+change waits. A click opens a grid of all 128, banks A to H down and 1 to 16 across, where VEL and KEY SETUP open:
+- the pattern playing is lit, the one waiting is outlined and pulses, and those with something in them are filled;
+- a click on one picks it, as setting PATTERN does, and closes the grid;
+- a right-click or ctrl-click, or the arrow keys, move the blue frame, and Return picks the pattern in it;
+- CPY copies the framed pattern and PST replaces the framed one with it: trigs, locks, LEN and SPEED, one undo step. An empty
+  pattern has nothing to copy;
+- Esc, the × or the PATTERN button close it.
+
+PATTERN is also in the host's device panel and on the TRACK remote-control page, for automation and modulators.
+**PATTERN AT ONCE** says when a new one starts:
 
 - **Off** (the default), as on the unit: while the host plays, the change waits until the pattern playing has played to its end.
   The new one then starts on its step 1, with its own length and speed. The unit's step counter passes the end one MIDI clock
@@ -660,7 +671,7 @@ the module ASSIGN, but on no remote-control page.
 - **Patterns** hold the sequence only. On the unit each pattern names a kit, loaded when it starts; here the kit stays. There is no
   chaining and no song mode, and no program change in or out. PATTERN AT ONCE is the plug-in's own. On the unit a LEN set while a
   change waits becomes the next pattern's length too (the length setter writes the end the next pattern takes); here each
-  pattern keeps its own.
+  pattern keeps its own. The unit's pattern copy takes the kit and the pitches too; here a pattern has neither.
 - **Removing a trig keeps its locks** (the step turns green), where the unit
   clears them. Use CLR LOCKS. A hold on an empty step does not add a trig.
 - **Page copy** copies no pitches, swing or slide, since there are none. The unit lets an empty page be copied,
@@ -718,8 +729,8 @@ the module ASSIGN, but on no remote-control page.
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
 - The patterns were tried in Bitwig by moving PATTERN: stopped, while playing with PATTERN AT ONCE off and on, and with a stop and
-  a jump while a change waited, the editor following each time. Editing a second pattern, a project saved with several, and
-  PATTERN's automation and modulation there were not tried.
+  a jump while a change waited, the editor following each time. The editor's grid (0.20.0) was tried by hand there too.
+  A project saved with several patterns, and PATTERN's automation and modulation there, were not tried.
 - The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
@@ -779,7 +790,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
+opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

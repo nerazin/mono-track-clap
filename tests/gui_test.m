@@ -74,7 +74,10 @@
  *    Bitwig it presses the window's close button instead, where the window has one
  *  - with no font, or an exception while drawing, the editor draws on and logs it; a text left out is
  *    drawn again soon after, and a font once had is never asked for again
- *  - a trig is one named step in the host's undo, a lock drag one step, and no change stays open */
+ *  - a trig is one named step in the host's undo, a lock drag one step, and no change stays open
+ *  - patterns: the editor shows and edits the one playing, and the next at the end; PATTERN's button reads a waiting change and
+ *    opens the grid on the one playing, which marks those with something; a click picks, a right-click, a ctrl-click and the
+ *    arrows move the frame CPY and PST act on, Return picks it; an empty pattern is not copied; a paste is one undo step */
 #import <Cocoa/Cocoa.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -283,6 +286,9 @@ static void key(NSEventType t, unsigned short code) {
 static void tap(unsigned short code) { key(NSEventTypeKeyDown, code); key(NSEventTypeKeyUp, code); pump(); }
 static CGFloat padx(int i) { return i < 8 ? 43 + 54 * i : 505 + 54 * (i - 8); }
 #define PADY 329
+static CGFloat setupX(int w) { return 1224 + 31 + 66 * w; }   /* VEL's and KEY's buttons, side by side under ASSIGN */
+#define SETUP_Y (12 + 53 + 29)
+#define PATTERN_Y (12 + 53 * 2 + 29)   /* PATTERN's button, under them */
 /* knob k of section s */
 static CGFloat kx(int s, int k) { return 16 + 240 * s + 6 + (k % 4) * 54 + 27; }
 static CGFloat ky(int k) { return 52 + (k / 4) * 106 + 50; }
@@ -809,7 +815,7 @@ int main(int argc, char **argv) {
 
    /* VEL and KEY SETUP: KIT ASSIGN's KEY VEL and KEY TRK tabs in small windows over the LFO page */
    {
-      const CGFloat bx = 1224 + 64, velY = 12 + 53 + 29, keyY = 12 + 53 * 2 + 29;   /* the SETUP buttons */
+      const CGFloat velX = setupX(0), keyX = setupX(1), velY = SETUP_Y, keyY = SETUP_Y;   /* the SETUP buttons */
       const NSRect vw = NSMakeRect(1214 - 178, 12, 178, 254), kw = NSMakeRect(1214 - 254, 12, 254, 254);
       CGFloat (^ax)(NSRect, int) = ^CGFloat(NSRect w, int k) { return w.origin.x + 8 + 54 * (k % 3) + 27; };
       CGFloat (^ay)(NSRect, int) = ^CGFloat(NSRect w, int k) { return w.origin.y + 42 + 104 * (k / 3) + 50; };
@@ -824,7 +830,7 @@ int main(int argc, char **argv) {
       CHECK(val(lfoTrig) != before[lfoTrig], "the LFO knob under the window");
       setp(lfoTrig, before[lfoTrig]);
       /* open: the same drag turns VEL 1 DEST, and nothing under the window moves */
-      click(bx, velY);
+      click(velX, velY);
       drag(ax(vw, 1), ay(vw, 1), -60);          /* 7 steps over 200 points */
       CHECK(val(P_ASSIGN + 1) == 7, "VEL 1 DEST dragged up: %g", val(P_ASSIGN + 1));
       CHECK(val(lfoTrig) == before[lfoTrig], "a knob under the open window moved");
@@ -851,7 +857,7 @@ int main(int argc, char **argv) {
       CHECK(val(lfoTrig) != before[lfoTrig], "the window stayed open after a click outside");
       setp(lfoTrig, before[lfoTrig]);
       /* KEY: its rows and the HPF and LPF switches; VEL's button switches windows; x closes */
-      click(bx, keyY);
+      click(keyX, keyY);
       click(kw.origin.x + 180 + 32, kw.origin.y + 70 + 29);
       CHECK(val(P_HPKEY) == 0 && val(P_LPKEY) == 1, "HPF off");
       click(kw.origin.x + 180 + 32, kw.origin.y + 174 + 29);
@@ -859,13 +865,13 @@ int main(int argc, char **argv) {
       drag(ax(kw, 5), ay(kw, 5), -30);
       CHECK(val(P_ASSIGN + 11) > 64, "KEY 2 ADD");
       shot(dir, "13_key_setup");
-      click(bx, velY);
+      click(velX, velY);
       drag(ax(vw, 2), ay(vw, 2), -30);
       CHECK(val(P_ASSIGN + 2) > 64 && val(P_ASSIGN + 11) > 64, "VEL's button opened VEL");
-      click(bx, velY);                           /* its own button closes it */
+      click(velX, velY);                           /* its own button closes it */
       drag(kx(4, 2), ky(2), -40);
       CHECK(val(lfoTrig) != before[lfoTrig], "VEL's button did not close VEL");
-      click(bx, keyY);
+      click(keyX, keyY);
       click(NSMaxX(kw) - 17, kw.origin.y + 15);  /* x */
       drag(kx(4, 2), ky(2), 40);
       CHECK(val(lfoTrig) == before[lfoTrig], "x did not close KEY");
@@ -1543,7 +1549,7 @@ int main(int argc, char **argv) {
       dbl(sx, 12 + 53 * 3 + 7);
       type("1oct", enter);
       CHECK(val(P_BEND) == 3, "BEND typed 1oct: %g", val(P_BEND));
-      const CGFloat bx = 1224 + 64, velY = 12 + 53 + 29, wx = 1214 - 178 + 8 + 54 * 2 + 27, wy = 12 + 42 + 87;
+      const CGFloat bx = setupX(0), velY = SETUP_Y, wx = 1214 - 178 + 8 + 54 * 2 + 27, wy = 12 + 42 + 87;
       click(bx, velY);
       dbl(wx, wy);
       type("-20", enter);
@@ -1994,7 +2000,7 @@ int main(int argc, char **argv) {
       };
       int probed = 0;
       for (int w = -1; w < 2; ++w) {   /* the editor, then each setup window */
-         if (w >= 0) click(1224 + 64, 12 + 53 * (1 + w) + 29);
+         if (w >= 0) click(setupX(w), SETUP_Y);
          nt = 0;
          rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H));
          const int n = nt;
@@ -2014,7 +2020,7 @@ int main(int argc, char **argv) {
             }
             ++probed;
          }
-         if (w >= 0) click(1224 + 64, 12 + 53 * (1 + w) + 29);
+         if (w >= 0) click(setupX(w), SETUP_Y);
       }
       method_setImplementation(m, was);
       CHECK(probed >= 12, "only %d names", probed);
@@ -2608,7 +2614,7 @@ int main(int argc, char **argv) {
          };
          for (int win = 0; win < 2; ++win) {
             const NSRect frame = NSMakeRect(1214 - (win ? 254 : 178), 12, win ? 254 : 178, 254);
-            click(1224 + 64, 12 + 53 * (win + 1) + 29);
+            click(setupX(win), SETUP_Y);
             for (int row = 0; row < 2; ++row) {
                const int id = P_ASSIGN + 6 * win + 3 * row;
                const double page0 = val(id), dest0 = val(id + 1), add0 = val(id + 2);
@@ -2641,7 +2647,7 @@ int main(int argc, char **argv) {
             pump();
             shot(dir, shotName);
             setp(P_ASSIGN + 6 * win + 5, 64);
-            click(1224 + 64, 12 + 53 * (win + 1) + 29);
+            click(setupX(win), SETUP_Y);
          }
          flush();
          /* TRK LV: the dB between its name and its number */
@@ -3322,7 +3328,7 @@ int main(int argc, char **argv) {
       {
          const Buf before = save();
          const struct { CGFloat x, y; } no[] = {
-            {1288, 12 + 24}, {1288, 12 + 53 + 29}, {1288, 12 + 53 * 2 + 29}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24},
+            {1288, 12 + 24}, {setupX(0), SETUP_Y}, {setupX(1), SETUP_Y}, {1288, PATTERN_Y}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24},
             {1288, 12 + 53 * 5 + 29}, {1288, 12 + 53 * 6 + 29}, {padx(0), PADY}, {966, 307}, {1094, 307}, {1174, 307}, {1174, 359},
             {960, 359}, {1007, 359}, {1065, 359}, {130, 27}, {850, 27}, {250, 7}, {-300, 100}, {700, 900}, {1013 + 40, 32}};
          grab(1);
@@ -3332,7 +3338,7 @@ int main(int argc, char **argv) {
             over(no[i].x, no[i].y);
             CHECK(points(1, 0, 4), "(%g, %g) is a target: %g %g", no[i].x, no[i].y, val(P_LFO + 8), val(P_LFO + 9));
          }
-         drop(1288, 12 + 53 + 29);
+         drop(setupX(0), SETUP_Y);
          const Buf after = save();
          CHECK(before.n == after.n && !memcmp(before.d, after.d, before.n), "the drag pressed something");
          CHECK([[V valueForKey:@"_setup"] intValue] == -1 && [[V valueForKey:@"_keys"] boolValue], "the drag pressed a button");
@@ -3563,7 +3569,7 @@ int main(int argc, char **argv) {
          P->deactivate(P);
       }
       /* a setup window covers the tabs */
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       grab(0);
       CHECK(!dragging() && !undoOpen, "a pin grabbed under a setup window");
       drop(983, 22);
@@ -3738,7 +3744,7 @@ int main(int argc, char **argv) {
       const Buf before = save();
       {
          const struct { CGFloat x, y; } no[] = {
-            {1288, 12 + 24}, {1288, 12 + 53 + 29}, {1288, 12 + 53 * 2 + 29}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24}, {1288, 12 + 53 * 5 + 29}, {1288, 12 + 53 * 6 + 29},
+            {1288, 12 + 24}, {setupX(0), SETUP_Y}, {setupX(1), SETUP_Y}, {1288, PATTERN_Y}, {1288, 12 + 53 * 3 + 24}, {1288, 12 + 53 * 4 + 24}, {1288, 12 + 53 * 5 + 29}, {1288, 12 + 53 * 6 + 29},
             {padx(0), PADY}, {966, 307}, {1094, 307}, {1174, 307}, {1174, 359}, {960, 359}, {1007, 359}, {1065, 359}, {130, 27}, {850, 27}, {250, 7}, {4, 300}, {983, 22}, {983 + 76, 22}, {976 + 40, 32}};
          take(0);
          for (unsigned i = 0; i < sizeof no / sizeof no[0]; ++i) {
@@ -3789,7 +3795,7 @@ int main(int argc, char **argv) {
       reset();
 
       /* a right-click puts it back, wherever, and presses nothing; on another pin it takes that one */
-      const struct { CGFloat x, y; } back[] = {{4, 300}, {kx(1, 2), ky(2)}, {padx(4), PADY}, {983, 22}, {1288, 12 + 53 + 29}, {976 + 40, 32}, {976 + 76 + 40, 32}, {940, 30}};
+      const struct { CGFloat x, y; } back[] = {{4, 300}, {kx(1, 2), ky(2)}, {padx(4), PADY}, {983, 22}, {setupX(0), SETUP_Y}, {976 + 40, 32}, {976 + 76 + 40, 32}, {940, 30}};
       for (unsigned i = 0; i < sizeof back / sizeof back[0]; ++i) {
          take(0);
          move(kx(1, 2), ky(2));
@@ -3857,10 +3863,10 @@ int main(int argc, char **argv) {
       right(padx(2), PADY);
       let(983, 22);
       /* under a setup window there is no pin */
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       take(0);
       CHECK(pin() == -1 && [[V valueForKey:@"_setup"] intValue] == 0, "taken under a setup window");
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       /* a value being typed is taken as it starts */
       dbl(kx(1, 6), 52 + 106 + 87);
       CHECK(field(), "PAN's field");
@@ -4210,11 +4216,11 @@ int main(int argc, char **argv) {
       CHECK(!selected(), "selected while a knob is held");
       mouse(NSEventTypeLeftMouseUp, kx(1, 5), ky(5), 0, 1);
       /* nor under a setup window */
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       sel(1);
       CHECK(!selected(), "selected under a setup window");
       sel(0);
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       CHECK([[V valueForKey:@"_setup"] intValue] == -1, "the setup window");
       /* the buttons are redrawn by themselves: when a page is selected, when there is something to copy, and after a press */
       sel(1);
@@ -4406,6 +4412,85 @@ int main(int argc, char **argv) {
       CHECK(ui->cur == 0, "B02 waits");
       process(NULL, beat, false);
       CHECK(ui->cur == 17, "a stop: B02 at once");
+      /* the grid: PATTERN's button opens it on the pattern playing. A click picks one, a right-click, a ctrl-click and the arrows
+       * move where CPY and PST act, and Return picks that one. */
+      int (^setup)(void) = ^int { return [[V valueForKey:@"_setup"] intValue]; };
+      int (^cursor)(void) = ^int { return [[V valueForKey:@"_cursor"] intValue]; };
+      const uint64_t *has = (const uint64_t *)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_has")));
+      CGFloat (^cx)(int) = ^CGFloat(int k) { return 1214 - 484 + 8 + 22 + k % 16 * 28 + 14; };
+      CGFloat (^cy)(int) = ^CGFloat(int k) { return 12 + 38 + k / 16 * 22 + 11; };
+      const CGFloat cpyX = 1214 - 484 + 32 + 15, pstX = cpyX + 34, bY = 12 + 254 - 30 + 9;
+      void (^key)(unsigned short) = ^(unsigned short code) {
+         NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                                     characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
+         [V performSelector:NSSelectorFromString(@"escape:") withObject:k];
+         pump();
+      };
+      click(1288, PATTERN_Y);
+      CHECK(setup() == 2 && cursor() == 17, "PATTERN opens the grid on B02: window %d, cursor %d", setup(), cursor());
+      CHECK(has[0] == (1ull | 1ull << 17) && !has[1], "A01 and B02 have something: %llx %llx", has[0], has[1]);
+      right(cx(36), cy(36));
+      CHECK(cursor() == 36 && val(P_PATTERN) == 17 && setup() == 2, "a right-click moves the cursor: %d", cursor());
+      click(cpyX, bY);
+      CHECK(!ui->pat_full, "an empty pattern was copied");
+      key(123);
+      CHECK(cursor() == 35, "Left: %d", cursor());
+      key(126); key(126); key(126);
+      CHECK(cursor() == 3, "Up stops at A: %d", cursor());
+      key(124); key(125);
+      CHECK(cursor() == 20, "Right, Down: %d", cursor());
+      right(cx(0), cy(0));
+      click(cpyX, bY);
+      CHECK(ui->pat_full && val(P_PATTERN) == 17, "A01 copied");
+      right(cx(36), cy(36));
+      const int steps1 = undoSteps;
+      click(pstX, bY);
+      pump();
+      CHECK(atomic_load(&ui->pat[36].trig) == 1 << 2 && atomic_load(&ui->pat[36].length) == 16 && undoSteps == steps1 + 1 && !strcmp(undoName, "Paste Pattern"),
+            "pasted into C05: %llx, %d steps, %s", (unsigned long long)atomic_load(&ui->pat[36].trig), undoSteps - steps1, undoName);
+      later(0.3);
+      pump();
+      CHECK(has[0] == (1ull | 1ull << 17 | 1ull << 36) && !has[1], "C05 marked: %llx", (unsigned long long)has[0]);
+      shot(dir, "35_patterns");
+      mouse(NSEventTypeLeftMouseDown, cx(40), cy(40), NSEventModifierFlagControl, 1);
+      mouse(NSEventTypeLeftMouseUp, cx(40), cy(40), NSEventModifierFlagControl, 1);
+      pump();
+      CHECK(cursor() == 40 && setup() == 2 && val(P_PATTERN) == 17, "a ctrl-click moves the cursor: %d", cursor());
+      flush(); begins = ends = values = 0;
+      key(36);
+      flush();
+      CHECK(setup() == -1 && val(P_PATTERN) == 40 && ui->cur == 40 && begins == 1 && ends == 1, "Return picks C09: window %d, PATTERN %g, playing %d, %d %d",
+            setup(), val(P_PATTERN), ui->cur, begins, ends);
+      click(1288, PATTERN_Y);
+      click(cx(36), cy(36));
+      flush();
+      CHECK(setup() == -1 && val(P_PATTERN) == 36 && ui->cur == 36, "a click picks C05: %g %d", val(P_PATTERN), ui->cur);
+      click(1288, PATTERN_Y);
+      key(53);
+      CHECK(setup() == -1, "Esc closes the grid");
+      click(1288, PATTERN_Y);
+      click(1288, PATTERN_Y);
+      CHECK(setup() == -1, "PATTERN's button closes it too");
+      /* while a change waits, the button says so */
+      for (beat = 0; beat < 0.5; beat += 256 / 22050.0) process(NULL, beat, true);
+      process(&to0.header, beat, true);
+      CHECK(ui->cur == 36 && ui->next == 0, "A01 waits: %d %d", ui->cur, ui->next);
+      {
+         static char seen[64];
+         seen[0] = 0;
+         Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+         void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+         IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+            if (NSPointInRect(NSMakePoint(1288, PATTERN_Y), at)) snprintf(seen, sizeof seen, "%s", t.UTF8String);
+            real(t, @selector(drawInRect:withAttributes:), at, a);
+         }));
+         rectHash(NSMakeRect(1224, PATTERN_Y - 29, 128, 44));
+         method_setImplementation(m, was);
+         CHECK(!strcmp(seen, "C05 → A01"), "PATTERN's button: '%s'", seen);
+      }
+      shot(dir, "36_waiting");
+      process(NULL, beat, false);
+      CHECK(ui->cur == 0 && ui->next == 0, "stopped: A01");
       P->stop_processing(P);
       P->deactivate(P);
       g->destroy(P);
@@ -5667,11 +5752,11 @@ int main(int argc, char **argv) {
       esc();
       CHECK(hides == 2, "Esc with capture off");
       /* a setup window first, then the editor */
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       CHECK(setup() == 0, "VEL SETUP");
       esc();
       CHECK(setup() == -1 && hides == 2, "Esc on a setup window: setup %d, %d requests", setup(), hides);
-      click(1288, 12 + 53 * 2 + 29);
+      click(setupX(1), SETUP_Y);
       press(W, 53, 0, YES);
       CHECK(setup() == 1 && hides == 2, "a repeat closed the setup window");
       esc();
@@ -5687,7 +5772,7 @@ int main(int argc, char **argv) {
       press(W, 53, NSEventModifierFlagShift, NO);
       press(other, 53, 0, NO);
       CHECK(latched() == 0x28, "a repeat, Shift or another window's Esc let go: %x", latched());
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       esc();
       CHECK(setup() == -1 && latched() == 0x28 && hides == 3, "the setup window goes first: %x", latched());
       dbl(kx(0, 6), ky(6) + 37);
@@ -5716,7 +5801,7 @@ int main(int argc, char **argv) {
       pump();
       CHECK(!latched() && lockv(3, P_SYN + 7) == lock && val(P_SYN + 7) == tune && hides == 3, "Esc in a lock drag: lock %d, value %g", lockv(3, P_SYN + 7), val(P_SYN + 7));
       /* a value being typed first, even over a setup window */
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       const double add = val(P_ASSIGN + 2);
       dbl(1214 - 178 + 8 + 54 * 2 + 27, 12 + 42 + 87);
       CHECK(V.subviews.count == 1, "a field");
@@ -5781,7 +5866,7 @@ int main(int argc, char **argv) {
       CHECK(hides == 1 && !counter.asked, "no close button: %d requests, asked %d", hides, counter.asked);
       W.styleMask |= NSWindowStyleMaskClosable;
       V = W.contentView.subviews.firstObject;
-      click(1288, 12 + 53 + 29);
+      click(setupX(0), SETUP_Y);
       esc();
       CHECK([[V valueForKey:@"_setup"] intValue] == -1 && !counter.asked, "Esc on a setup window in Bitwig");
       press(W, 53, 0, YES);
