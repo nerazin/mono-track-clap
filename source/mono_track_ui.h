@@ -39,7 +39,8 @@ typedef struct {
    _Atomic float mod[NPARAM];                 /* the host's modulation amount */
    _Atomic float bpm, bar;                    /* the host's tempo, and its bar in whole notes */
    _Atomic uint32_t notes[UI_STEPS];          /* MIDI notes that landed on each step, counted */
-   _Atomic uint32_t key_in;                   /* the last host note: a count << 8 | the key, 0 before the first */
+   _Atomic uint32_t keys_in[8];               /* the last host notes, the newest at keys_count - 1 (mod 8): the key | the host's keys */
+   _Atomic uint32_t keys_count;               /* held before it << 8, so a key played while another is down is a chord's */
    /* each LFO as it runs, on the track (POLY: the newest voice) */
    _Atomic int32_t lfo_pos[3];                /* place in the cycle, 0..0x800000 */
    _Atomic int32_t lfo_inc[3];                /* the step it moves by, 384 samples apart */
@@ -112,7 +113,7 @@ int mt_ui_unused(const clap_plugin_t *p, int id);
 int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */
 
 /* The editor (mono_track_gui.m). */
-enum { MT_GUI_W = 1368, MT_GUI_H = 388 };
+enum { MT_GUI_W = 1368, MT_GUI_H = 432 };   /* 388 before 0.23.0, when the trig lanes came above the pads */
 void mt_gui_read_settings(void);
 uint32_t mt_gui_default_width(void);   /* what the user set for new instances, or MT_GUI_W; reads the settings file */
 void *mt_gui_create(const clap_plugin_t *p, MtUi *ui);

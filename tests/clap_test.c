@@ -1607,7 +1607,7 @@ int main(int argc, char **argv) {
          /* MIDI TRIGS are the host's notes' alone */
          Set off[4] = {{AMP + 2, 127}, {AMP + 3, 0}, {LEVEL, 100}, {TRIG_SYN, 0}};
          schedule(2, off, 4, NULL, 0, &pt, base_l, base_r, N);
-         CHECK(diff(l, base_l, 0, N) < 1e-7, "MIDI TRIG SYN off silenced a step's note");
+         CHECK(diff(l, base_l, 0, N) < 1e-7, "MIDI TRIG AMP off silenced a step's note");
          /* NOTE OFF ends it, and a pitchless AMP trig plays the last pitch again */
          pt = (Pattern){1 << 0, .amp = 1 << 0 | 1 << 8, .off = 1 << 4, .note = {{0, 60}}, .nnote = 1};
          schedule(2, n, 3, NULL, 0, &pt, l, r, N);

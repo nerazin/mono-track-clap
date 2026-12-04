@@ -74,7 +74,7 @@ static const char *const lfo_wave[11] = {"TRI", "ITRI", "SAW", "ISAW", "SQR", "I
 static const char *const lfo_mult[7] = {"1X", "2X", "4X", "8X", "16X", "32X", "64X"};
 static const char *const midi_label[8] = {"LEN", "VEL", "PB", "PCHG", "CC 1", "CC 2", "CC 3", "CC 4"};
 static const char *const range_name[8] = {"1/12", "2/12", "7/12", "1OCT", "2OCT", "4OCT", "8OCT", "16OC"};
-static const char *const track_label[10] = {"LEVEL", "LP KEY", "HP KEY", "BEND", "MASTER TUNE", "POLY", "MIDI TRIG SYN", "MIDI TRIG FILT", "MIDI TRIG LFO", "NOTE ENDS LOCK"};
+static const char *const track_label[10] = {"LEVEL", "LP KEY", "HP KEY", "BEND", "MASTER TUNE", "POLY", "MIDI TRIG AMP", "MIDI TRIG FILT", "MIDI TRIG LFO", "NOTE ENDS LOCK"};
 /* KIT ASSIGN's KEY VEL and KEY TRK rows as a cleared kit has them (0x251aa0): VEL AMP VOL, KEY SYNT PAR1, then PTCH 1/12, all ADD 0 */
 static const char *const assign_field[3] = {"PAGE", "DEST", "ADD"};
 static const unsigned char assign_def[12] = {2, 5, 64, 0, 0, 64, 1, 0, 64, 0, 0, 64};
@@ -89,7 +89,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.22.0", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.23.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -249,6 +249,8 @@ typedef struct Plugin {
    MtAlloc alloc;
    bool poly_held[128];               /* POLY: pitches held, through MIDI in (0x2bc018) or by the sequencer */
    uint8_t seq_held[MT_HELD];         /* the notes the sequencer holds, oldest first (0x2ab51c) */
+   bool host_down[128];               /* the host's keys down, for the editor's chords */
+   int host_ndown;
    int seq_nheld;
    int64_t seq_clock;                 /* the MIDI clock (24 a beat) the playhead is in, SEQ_STOPPED when stopped */
    MtSeq seq;                         /* seq.pat: the pattern playing, published as ui.cur */
@@ -541,7 +543,8 @@ static void reset(Plugin *s) {
    s->poly = value(s, P_POLY) >= 0.5;
    mt_alloc_reset(&s->alloc);
    memset(s->poly_held, 0, sizeof s->poly_held);
-   s->seq_nheld = 0;
+   memset(s->host_down, 0, sizeof s->host_down);
+   s->seq_nheld = s->host_ndown = 0;
    s->blocks = 0;
    s->pos = 0;
    s->bend = 128;
@@ -567,7 +570,7 @@ static void voice_trig(Voice *v, unsigned t) {
    if (t & PEND_ON) v->pending &= ~(unsigned)PEND_OFF;
    v->pending |= t;
 }
-/* A key's release ends only a sound a key started: with MIDI TRIG SYN off, the trigs' sounds stay. */
+/* A key's release ends only a sound a key started: with MIDI TRIG AMP off, the trigs' sounds stay. */
 static void voice_release(Voice *v) {
    if (v->gate) v->pending = (v->pending & ~(unsigned)PEND_ON) | PEND_OFF;
    v->gate = false;
@@ -604,11 +607,19 @@ static void note_play(Plugin *s, int key, int vel, unsigned trigs) {
    if (stolen >= 0) voice_off(s, v, stolen);
    voice_on(v, key, vel, trigs);
 }
-/* A host's note; the editor learns it, for a held step's pitch. */
+/* A host's note; the editor learns it, with how many keys were down already, for a held step's pitch or chord. */
 static void note_on(Plugin *s, int key, int vel) {
    seq_note(s);
-   atomic_store_explicit(&s->ui.key_in, ((atomic_load_explicit(&s->ui.key_in, memory_order_relaxed) >> 8) + 1) << 8 | (uint32_t)key, memory_order_relaxed);
+   const uint32_t n = atomic_load_explicit(&s->ui.keys_count, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.keys_in[n % 8], (uint32_t)key | (uint32_t)s->host_ndown << 8, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.keys_count, n + 1, memory_order_release);
+   if (!s->host_down[key]) { s->host_down[key] = true; ++s->host_ndown; }
    note_play(s, key, vel, midi_trigs(s));
+}
+static void note_off(Plugin *s, int key);
+static void host_off(Plugin *s, int key) {
+   if (s->host_down[key]) { s->host_down[key] = false; --s->host_ndown; }
+   note_off(s, key);
 }
 static void note_off(Plugin *s, int key) {
    if (!s->poly) { voice_off(s, &s->voice[0], key); return; }
@@ -942,14 +953,14 @@ static void event(Plugin *s, const clap_event_header_t *h) {
    } else if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
       const clap_event_note_t *e = (const void *)h;
       if (e->key >= 0 && e->key < 128) {
-         if (h->type == CLAP_EVENT_NOTE_OFF) note_off(s, e->key);
+         if (h->type == CLAP_EVENT_NOTE_OFF) host_off(s, e->key);
          else note_on(s, e->key, (int)lrint(clamp(isfinite(e->velocity) ? e->velocity : 0, 0, 1) * 127));
       }
    } else if (h->type == CLAP_EVENT_MIDI && h->size >= sizeof(clap_event_midi_t)) {
       const clap_event_midi_t *e = (const void *)h;
       const int status = e->data[0] & 0xf0, key = e->data[1] & 0x7f;
       if (status == 0x90 && e->data[2] > 0) note_on(s, key, e->data[2] & 0x7f);
-      else if (status == 0x80 || status == 0x90) note_off(s, key);
+      else if (status == 0x80 || status == 0x90) host_off(s, key);
       else if (status == 0xe0) s->bend = (e->data[2] & 0x7f) * 2 + ((e->data[1] & 0x7f) >> 6);
    }
 }

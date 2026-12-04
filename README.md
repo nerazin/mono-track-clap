@@ -84,8 +84,9 @@ the same track as on the instruments.
 
 The top row is the unit's data pages: SYN, AMP, FILT, EFX and LFO1-3. The SYN page is titled
 with the machine's name, as the unit's OS names it, and an icon. The right
-column holds the track's settings, including KIT ASSIGN's VEL and KEY SETUP and the pattern grid, and the bottom row 16 trigs: one page of the
-pattern. Pressing an
+column holds the track's settings, including KIT ASSIGN's VEL and KEY SETUP and the pattern grid, and the bottom row 16 steps: one page of the
+pattern, each a pad with its AMP, FILT and LFO trigs in three lanes above it. The editor is 44 points taller since 0.23.0, for the
+lanes; a project's saved width opens at the new shape. Pressing an
 LFO tab and sliding across the others switches to each one under the pointer.
 The top-left corner shows, faintly, the name, the version and the commit the
 build came from, such as `Mono Track 0.8.0 (ff94ab5)`. A `+` after the commit marks a build with
@@ -205,8 +206,10 @@ PORT treat them alike.
 
 The editor shows each step's LED in the unit's colours with all three trigs
 selected: red for all three, green for some or none (a trigless step, or locks),
-yellow for NOTE OFF. A step's note shows under its key. Editing the three trigs on
-their own, chords and typing a note are still to come (ROADMAP 4.1/4.2 step 2).
+yellow for NOTE OFF. A step's note shows under its key, `+2` after it for a chord of
+two more notes. Above the pads the three lanes, AMP, FILT and LFO, show and set each
+trig on its own, as the unit's TRIG SELECT on AMP, FILTER or LFO does, with no TRIG
+SELECT to switch: every lane is there at once.
 Patterns of 0.21 and older keep their trigs as FILTER and LFO, with no pitch:
 they sound as they did, but those trigs no longer end locks (MIDI notes still do,
 with NOTE ENDS on).
@@ -215,7 +218,9 @@ with NOTE ENDS on).
 |---|---|
 | Click a step | Place a trig on all three, with the last note played through MIDI (C4 before one), or take its trigs away |
 | Shift-click a step | Place a NOTE OFF, or take it away, as the unit's FUNCTION + TRIG |
-| Hold a step and play a note through MIDI | That note on the step, with all three trigs; several held steps take it together |
+| Hold a step and play a note through MIDI | That note on the step, with all three trigs; several held steps take it together. Keys played while that one is still down are a chord's, up to five more notes, which sound in POLY |
+| Click a cell in the AMP, FILT or LFO lane | That trig of the step alone, on or off; no pitch comes with it, and a NOTE OFF there goes |
+| Up and Down, or Left and Right, while holding steps | Their notes a semitone, or an octave, up or down, as the unit's arrows while a [TRIG] is held. A step with no note takes the last one played first. With no step held the arrows stay with the host |
 | Press and hold it | See its locks without changing it |
 | Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release, or press Esc to release all of them. Closing the window releases them too. |
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
@@ -306,9 +311,9 @@ centre marks the stored value, so you see how far the lock moves away from it. A
 other knobs dim. The
 section titles and LFO tabs count the locks they hold.
 
-**MIDI TRIGS** (SYN, FILT, LFO, all on by default) choose what a MIDI note trigs:
-the machine and AMP envelope, the filter envelope, and the LFOs. With SYN off, a
-note only sets the pitch.
+**MIDI TRIGS** (AMP, FILT, LFO, all on by default; AMP was SYN before 0.23.0) choose what a
+MIDI note trigs: the machine and AMP envelope, the filter envelope, and the LFOs. With AMP
+off, a note only sets the pitch. A step's trigs are its own lanes'.
 
 ## Patterns
 
@@ -774,7 +779,7 @@ the module ASSIGN, but on no remote-control page.
 - Bitwig gives a plug-in no way to turn its automation smoothing off (CLAP has no such flag; BANK and NUMBER are stepped, the
   only hint there is). With CHANGE at AT END, automation that changes on the bar line is a pattern late, as the unit is: put the
   change a little before it, or use NOW.
-- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. LEVEL's default of 127 (0.21.1) was. The steps' notes and trigs (0.22.0) were tried there too. With KEYBOARD CAPTURE on, the editor takes `QWERTYUI` and `12345678`, so Bitwig's typing keyboard cannot play its black keys (nor `A S D`, REC, ERASE and CLR LOCKS) into a held step; turn capture off for that. Typing needs the host to pass keys to the
+- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. LEVEL's default of 127 (0.21.1) was. The steps' notes and trigs (0.22.0) and the lanes, chords and arrows (0.23.0) were tried there too. With KEYBOARD CAPTURE on, the editor takes `QWERTYUI` and `12345678`, so Bitwig's typing keyboard cannot play its black keys (nor `A S D`, REC, ERASE and CLR LOCKS) into a held step; turn capture off for that. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -836,7 +841,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor, and shows and edits the pattern BANK and NUMBER name, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys, the grid staying open, and sets CHANGE there. It places a step's trigs with the last note, a NOTE OFF with Shift, a held step's note from MIDI, and checks the LEDs' colours and the note under the key. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
+opens every machine's editor, and shows and edits the pattern BANK and NUMBER name, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys, the grid staying open, and sets CHANGE there. It places a step's trigs with the last note, a NOTE OFF with Shift, a held step's note and chord from MIDI, moves notes with the arrows, sets each lane on its own on two pages, and checks the LEDs' colours, the lanes and the note under the key. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

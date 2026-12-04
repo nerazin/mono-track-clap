@@ -285,7 +285,7 @@ static void key(NSEventType t, unsigned short code) {
 }
 static void tap(unsigned short code) { key(NSEventTypeKeyDown, code); key(NSEventTypeKeyUp, code); pump(); }
 static CGFloat padx(int i) { return i < 8 ? 43 + 54 * i : 505 + 54 * (i - 8); }
-#define PADY 329
+#define PADY 373   /* 329 before the lanes (0.23.0) */
 static CGFloat setupX(int w) { return 1224 + 31 + 66 * w; }   /* VEL's and KEY's buttons, side by side under ASSIGN */
 #define SETUP_Y (12 + 53 + 29)
 #define PATTERN_Y (12 + 53 * 2 + 29)   /* PATTERN's button, under them */
@@ -392,7 +392,7 @@ static int violet(void) {
 }
 /* How bright the blue MIDI-note line under step i is, 0..1. */
 static double noteLine(int i) {
-   const NSRect line = NSMakeRect(padx(i) - 15, 355, 30, 3);
+   const NSRect line = NSMakeRect(padx(i) - 15, 399, 30, 3);
    [V setNeedsDisplay:YES];
    NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:line];
    [V cacheDisplayInRect:line toBitmapImageRep:rep];
@@ -458,7 +458,7 @@ static BOOL ghost(int s, int k, double v) {
    pixel(kx(s, k) + 8 * cos(a) - 1.5 * sin(a), ky(k) + 8 * sin(a) + 1.5 * cos(a), c);
    return c[0] > 80 && c[0] < 180 && abs(c[0] - c[2]) < 30;   /* half of the needle's white, on the panel */
 }
-static NSRect padButton(int i, BOOL paste) { return NSMakeRect(padx(i) + (paste ? 1 : -26), 364, 25, 20); }
+static NSRect padButton(int i, BOOL paste) { return NSMakeRect(padx(i) + (paste ? 1 : -26), 408, 25, 20); }
 static void clickButton(int i, BOOL paste) { const NSRect b = padButton(i, paste); click(NSMidX(b), NSMidY(b)); }
 /* Two steps alike: every trig, the pitch, the chord and every lock. */
 static BOOL sameStep(int a, int b) {
@@ -1707,19 +1707,19 @@ int main(int argc, char **argv) {
    /* a resize is saved, and the host is told once it has paused */
    const int steps0 = undoSteps;
    CHECK(!dirties, "dirty before any resize (%d)", dirties);
-   CHECK(gui->set_size(P, 1500, 425) && gui->set_size(P, 1710, 485), "set_size");
+   CHECK(gui->set_size(P, 1500, 425) && gui->set_size(P, 1710, 540), "set_size");
    pump();
    CHECK(!dirties, "dirty in the middle of a resize");
    later(0.55);
    pump(); pump();
    CHECK(dirties == 1 && width() == 1710, "dirty %d, width %d", dirties, width());
-   CHECK(gui->set_size(P, 1710, 485), "the same size again");
+   CHECK(gui->set_size(P, 1710, 540), "the same size again");
    later(0.55);
    pump();
    CHECK(dirties == 1 && undoSteps == steps0, "an unchanged size is an edit");
    /* closing does not lose a resize that has not paused yet; hosts get the size the editor can have */
    CHECK(gui->set_size(P, 1600, 454) && gui->hide(P) && dirties == 2, "hide in a resize: dirty %d", dirties);
-   CHECK(gui->show(P) && gui->set_size(P, 1710, 485) && gui->hide(P) && gui->show(P) && dirties == 3, "back");
+   CHECK(gui->show(P) && gui->set_size(P, 1710, 540) && gui->hide(P) && gui->show(P) && dirties == 3, "back");
 
    /* the size sign and its menu: "open" runs while the menu is */
    const CGFloat sizeX = 200, sizeY = 7;
@@ -1743,7 +1743,7 @@ int main(int argc, char **argv) {
    Method ms = class_getInstanceMethod(NSWindow.class, @selector(screen));
    NSScreen *(*was_ms)(id, SEL) = (void *)method_getImplementation(ms);
    method_setImplementation(ms, imp_implementationWithBlock(^NSScreen *(NSWindow *w) { return w == W ? on ? NSScreen.screens[0] : nil : was_ms(w, @selector(screen)); }));
-   [W setContentSize:NSMakeSize(1710, 485)];
+   [W setContentSize:NSMakeSize(1710, 540)];
    const NSRect parked = W.frame;
    void (^pick)(int) = ^(int k) {
       open = ^{ NSMenuItem *it = menu.itemArray[k]; CHECK(it.enabled, "%s is gray", it.title.UTF8String); [NSApp sendAction:it.action to:it.target from:it]; };
@@ -1788,18 +1788,18 @@ int main(int argc, char **argv) {
    /* a size: the host refuses, accepts and leaves it to the editor, or does it itself */
    resizeMode = 0; resizes = 0;
    pick(1);
-   CHECK(resizes == 1 && resizeW == 1026 && resizeH == 291 && width() == 1710, "refused: asked %ux%u, now %d", resizeW, resizeH, width());
+   CHECK(resizes == 1 && resizeW == 1026 && resizeH == 324 && width() == 1710, "refused: asked %ux%u, now %d", resizeW, resizeH, width());
    resizeMode = 1;
    pick(1);
-   CHECK(resizes == 2 && width() == 1026 && V.frame.size.width == 1026 && V.frame.size.height == 291, "accepted: %d, %g", width(), V.frame.size.width);
+   CHECK(resizes == 2 && width() == 1026 && V.frame.size.width == 1026 && V.frame.size.height == 324, "accepted: %d, %g", width(), V.frame.size.width);
    resizeMode = 2;
    pick(0);
-   CHECK(resizes == 3 && resizeW == 684 && resizeH == 194 && width() == 684 && V.frame.size.width == 684, "50%%: %ux%u", resizeW, resizeH);
+   CHECK(resizes == 3 && resizeW == 684 && resizeH == 216 && width() == 684 && V.frame.size.width == 684, "50%%: %ux%u", resizeW, resizeH);
    shot(dir, "17_size_half");
    pick(4);
-   CHECK(resizeW == 2052 && resizeH == 582 && width() == 2052, "150%%: %ux%u", resizeW, resizeH);
+   CHECK(resizeW == 2052 && resizeH == 648 && width() == 2052, "150%%: %ux%u", resizeW, resizeH);
    pick(2);
-   CHECK(resizeW == 1368 && resizeH == 388 && width() == 1368, "100%%: %ux%u", resizeW, resizeH);
+   CHECK(resizeW == 1368 && resizeH == 432 && width() == 1368, "100%%: %ux%u", resizeW, resizeH);
    click(sizeX, sizeY);
    CHECK(menu.itemArray[2].state && !menu.itemArray[3].state && !menu.itemArray[6].enabled && !strcmp(menu.itemArray[6].title.UTF8String, "Set 100% as Default Size"), "at the default: %s", menu.itemArray[6].title.UTF8String);
    CHECK(NSMinX(W.frame) == NSMinX(parked) && NSMaxY(W.frame) == NSMaxY(parked), "a window on no screen was moved to %s", NSStringFromRect(W.frame).UTF8String);
@@ -1817,7 +1817,7 @@ int main(int argc, char **argv) {
       static const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
       for (int c = 0; c < 4; ++c) {
          pick(1);
-         const double ox = round(NSMinX(v) + corner[c][0] * (v.size.width - 1026)), oy = round(NSMinY(v) + corner[c][1] * (v.size.height - 291 - chrome));
+         const double ox = round(NSMinX(v) + corner[c][0] * (v.size.width - 1026)), oy = round(NSMinY(v) + corner[c][1] * (v.size.height - 324 - chrome));
          [W setFrameOrigin:NSMakePoint(ox, oy)];
          const NSRect a = W.frame;
          pick(2);
@@ -1825,7 +1825,7 @@ int main(int argc, char **argv) {
          CHECK(NSMinX(b) >= NSMinX(v) && NSMaxX(b) <= NSMaxX(v) && NSMinY(b) >= NSMinY(v) && NSMaxY(b) <= NSMaxY(v), "corner %d: %s is not on the screen", c, NSStringFromRect(b).UTF8String);
          CHECK(NSMinX(b) == fmin(NSMinX(a), NSMaxX(v) - 1368) && (corner[c][1] ? NSMaxY(b) == NSMaxY(a) : NSMinY(b) == NSMinY(v)), "corner %d: moved more than it takes, to %s", c, NSStringFromRect(b).UTF8String);
       }
-      const double x0 = NSMinX(v) + 30, y0 = NSMaxY(v) - 388 - chrome - 20;   /* room enough: it stays */
+      const double x0 = NSMinX(v) + 30, y0 = NSMaxY(v) - MT_GUI_H - chrome - 20;   /* room enough: it stays */
       [W setFrameOrigin:NSMakePoint(x0, y0)];
       pick(1);
       CHECK(NSMinX(W.frame) == x0 && NSMaxY(W.frame) == NSMaxY(v) - 20, "moved without need to %s", NSStringFromRect(W.frame).UTF8String);
@@ -1834,7 +1834,7 @@ int main(int argc, char **argv) {
          CHECK(menu.itemArray[k].enabled == (MT_GUI_W * pct[k] / 100 <= v.size.width && MT_GUI_H * pct[k] / 100 + chrome <= v.size.height), "%d%% on a screen of %g", pct[k], v.size.width);
       /* a low screen grays by the height */
       Method mv = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
-      const NSRect low = NSMakeRect(NSMinX(v), NSMinY(v), 4000, 485 + chrome - 1);
+      const NSRect low = NSMakeRect(NSMinX(v), NSMinY(v), 4000, MT_GUI_H * 5 / 4 + chrome - 1);
       IMP was_mv = method_setImplementation(mv, imp_implementationWithBlock(^NSRect(id sc) { (void)sc; return low; }));
       click(sizeX, sizeY);
       for (int k = 0; k < 5; ++k) CHECK(menu.itemArray[k].enabled == (k < 3), "%d%% on a low screen", pct[k]);
@@ -1896,10 +1896,10 @@ int main(int argc, char **argv) {
       clap_ostream_t os = {&b, w};
       clap_istream_t is = {&b, r};
       CHECK(q->init(q) && sq->save(q, &os) && !b.d[WIDTH] && !b.d[WIDTH + 1], "a never opened instance has a size");
-      CHECK(gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710 && qh == 485, "a new instance opens at %u x %u", qw, qh);
+      CHECK(gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710 && qh == 540, "a new instance opens at %u x %u", qw, qh);
       gui->destroy(q);
       /* once opened, no load moves it */
-      CHECK(gui->set_size(P, 1368, 388), "100%%");
+      CHECK(gui->set_size(P, 1368, 432), "100%%");
       b = save(); b.pos = 0;
       CHECK(sq->load(q, &is) && gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710, "a load moved an opened editor: %u", qw);
       gui->destroy(q);
@@ -2209,7 +2209,7 @@ int main(int argc, char **argv) {
             }
             if (host2) continue;
             if (!ey && pw1 >= 684 && pw1 <= 2736) CHECK(w == pw1, "edge %d way %d mod %d: %g by a pointer at %g", e, way, mod, w, pw1);
-            if (!ex && ph1 >= 194 && ph1 <= 776) CHECK(h == ph1, "edge %d way %d mod %d: %g high by a pointer at %g", e, way, mod, h, ph1);
+            if (!ex && ph1 >= MT_GUI_H / 2 && ph1 <= MT_GUI_H * 2) CHECK(h == ph1, "edge %d way %d mod %d: %g high by a pointer at %g", e, way, mod, h, ph1);
             if (ex && ey && (seen || (!mod && i > 3 && pw1 != w0 && ph1 != h0))) {   /* a corner: nearest to the pointer on the diagonal */
                const double want = fmin(fmax((pw1 * MT_GUI_W + ph1 * MT_GUI_H) / (MT_GUI_W * (double)MT_GUI_W + MT_GUI_H * (double)MT_GUI_H) * MT_GUI_W, 684), 2736);
                CHECK(fabs(w - want) <= 1 || (pw1 == w && ph1 == h), "edge %d way %d step %d: %g, nearest is %g", e, way, i, w, want);
@@ -2230,7 +2230,7 @@ int main(int argc, char **argv) {
          moves = 0;
          [V viewWillStartLiveResize];
          [W setFrame:[W frameRectForContentRect:NSMakeRect(0, 0, 1728, 1060)] display:NO];
-         CHECK(g->adjust_size(P, &zw, &zh) && zw == 1728 && zh == 490, "zoomed: %ux%u", zw, zh);
+         CHECK(g->adjust_size(P, &zw, &zh) && zw == 1728 && zh == 1728 * MT_GUI_H / MT_GUI_W, "zoomed: %ux%u", zw, zh);
          CHECK(g->set_size(P, zw, zh) && !moves, "a zoomed window was moved");
       }
       live = NO;
@@ -2726,13 +2726,13 @@ int main(int argc, char **argv) {
          pump();
       }
       /* the default size keeps it, and the other lines */
-      CHECK(g->set_size(P, 1710, 485), "125%%");
+      CHECK(g->set_size(P, 1710, 540), "125%%");
       resizeMode = 1;
       click(200, 7);
       CHECK(!strncmp(menu.itemArray[6].title.UTF8String, "Set 125%", 8), "%s", menu.itemArray[6].title.UTF8String);
       [NSApp sendAction:menu.itemArray[6].action to:menu.itemArray[6].target from:menu.itemArray[6]];
       CHECK(!strcmp(read(), "editor_width 1710\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 1\n"), "the file after a size: %s", file);
-      CHECK(g->set_size(P, 1368, 388), "100%%");
+      CHECK(g->set_size(P, 1368, 432), "100%%");
       wait();
       /* back */
       textRescans = 0;
@@ -3234,7 +3234,7 @@ int main(int argc, char **argv) {
       NSEvent *const escape = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
                                              characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
       BOOL (^esc)(void) = ^BOOL { const BOOL took = ![V performSelector:NSSelectorFromString(@"escape:") withObject:escape]; pump(); return took; };
-      const NSRect column = NSMakeRect(1220, 0, 148, 388), row = NSMakeRect(0, 275, 1210, 113), ptch = NSMakeRect(912, 19, 56, 22);
+      const NSRect column = NSMakeRect(1220, 0, 148, MT_GUI_H), row = NSMakeRect(0, 275, 1210, MT_GUI_H - 275), ptch = NSMakeRect(912, 19, 56, 22);
       const uint64_t rest = rectHash(NSMakeRect(0, 0, MT_GUI_W, MT_GUI_H));
       const int lit = brightIn(column) + brightIn(row);
       undoSteps = undoCancels = begins = ends = values = rescans = hides = dirties = callbacks = 0;
@@ -4382,24 +4382,26 @@ int main(int argc, char **argv) {
          pump();
       };
       __block clap_event_note_t n = {{sizeof n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 67, 1.0};
-      void (^hostNote)(int) = ^(int key) { n.key = (int16_t)key; process(&n.header, 0, false); pump(); };
-      NSRect (^led)(int) = ^NSRect(int i) { return NSMakeRect(padx(i) - 21, 288, 42, 9); };
+      void (^hostNote)(int) = ^(int key) { n.header.type = CLAP_EVENT_NOTE_ON; n.key = (int16_t)key; process(&n.header, 0, false); pump(); };
+      void (^hostOff)(int) = ^(int key) { n.header.type = CLAP_EVENT_NOTE_OFF; n.key = (int16_t)key; process(&n.header, 0, false); pump(); };
+      NSRect (^led)(int) = ^NSRect(int i) { return NSMakeRect(padx(i) - 21, 332, 42, 9); };
       int steps0 = undoSteps;
       click(padx(2), PADY);
       CHECK(bits(2) == 0x47 && pitch(2) == 60 && undoSteps == steps0 + 1 && !strcmp(undoName, "Trig"), "a tap: %x, pitch %d, %s", bits(2), pitch(2), undoName);
-      {   /* its note, under the key */
+      const char *(^noteOn)(int) = ^const char *(int pad) {   /* the note drawn on a pad, under its key */
          static char seen[16];
          seen[0] = 0;
          Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
          void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
          IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
-            if ([a[NSFontAttributeName] pointSize] == 9 && NSPointInRect(NSMakePoint(padx(2), 338), at)) snprintf(seen, sizeof seen, "%s", t.UTF8String);
+            if ([a[NSFontAttributeName] pointSize] == 9 && NSPointInRect(NSMakePoint(padx(pad), 382), at)) snprintf(seen, sizeof seen, "%s", t.UTF8String);
             real(t, @selector(drawInRect:withAttributes:), at, a);
          }));
-         rectHash(NSMakeRect(padx(2) - 24, 280, 48, 84));
+         rectHash(NSMakeRect(padx(pad) - 24, 324, 48, 84));
          method_setImplementation(m, was);
-         CHECK(!strcmp(seen, "C4"), "the step's note: '%s'", seen);
-      }
+         return (const char *)seen;
+      };
+      CHECK(!strcmp(noteOn(2), "C4"), "the step's note: '%s'", noteOn(2));
       click(padx(2), PADY);
       CHECK(bits(2) == 0 && !strcmp(undoName, "Clear Trig"), "a second tap: %x, %s", bits(2), undoName);
       shiftTap(3);
@@ -4408,6 +4410,7 @@ int main(int argc, char **argv) {
       CHECK(bits(3) == 0, "Shift again: %x", bits(3));
       /* the last host note is the next trig's */
       hostNote(67);
+      hostOff(67);
       CHECK(!bits(5), "a host note with no step held placed nothing");
       click(padx(5), PADY);
       CHECK(bits(5) == 0x47 && pitch(5) == 67, "a tap after G4: %x, %d", bits(5), pitch(5));
@@ -4416,12 +4419,70 @@ int main(int argc, char **argv) {
       steps0 = undoSteps;
       hostNote(72);
       CHECK(bits(6) == 0x47 && pitch(6) == 72 && undoSteps == steps0 + 1 && !strcmp(undoName, "Note"), "a held step's note: %x, %d, %s", bits(6), pitch(6), undoName);
+      /* keys played while it is down are a chord's; the step shows how many more */
+      hostNote(76);
+      hostNote(79);
+      hostNote(76);   /* again: once */
+      hostOff(76); hostOff(79); hostOff(72);
+      CHECK(atomic_load(&q->chord[6][0]) == 76 && atomic_load(&q->chord[6][1]) == 79 && atomic_load(&q->chord[6][2]) == UI_NO_PITCH && pitch(6) == 72
+            && !strcmp(undoName, "Chord Note"), "a chord: %d %d %d, %s", atomic_load(&q->chord[6][0]), atomic_load(&q->chord[6][1]), atomic_load(&q->chord[6][2]), undoName);
+      /* the arrows move a held step's note: a semitone, an octave */
+      steps0 = undoSteps;
+      NSEvent *(^arrow)(unsigned short) = ^NSEvent *(unsigned short code) {
+         return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                               characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
+      };
+      for (int k = 0; k < 4; ++k) { [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow((unsigned short[]){126, 125, 124, 123}[k])]; pump(); }
+      CHECK(pitch(6) == 72 && undoSteps == steps0 + 4, "up, down, right, left: %d, %d steps", pitch(6), undoSteps - steps0);
+      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)];
+      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(124)];
+      pump();
+      CHECK(pitch(6) == 85 && !strcmp(noteOn(6), "C#6+2"), "a semitone and an octave up: %d, '%s'", pitch(6), noteOn(6));
       right(padx(6), PADY);
+      CHECK([V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)] != nil && pitch(6) == 85, "an arrow with no step held is the host's");
+      mouse(NSEventTypeLeftMouseDown, padx(9), PADY, 0, 1);
+      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)];
+      mouse(NSEventTypeLeftMouseUp, padx(9), PADY, 0, 1);
+      pump();
+      CHECK(bits(9) == 0 && pitch(9) == 77, "arrows on a step the mouse held: %x, %d", bits(9), pitch(9));   /* the last note, 76, and up */
       mouse(NSEventTypeLeftMouseDown, padx(7), PADY, 0, 1);
       hostNote(74);
+      hostOff(74);
       mouse(NSEventTypeLeftMouseUp, padx(7), PADY, 0, 1);
       pump();
       CHECK(bits(7) == 0x47 && pitch(7) == 74, "the mouse's step: %x, %d", bits(7), pitch(7));
+      /* the lanes: a cell is one trig of its step, with no pitch coming with it; a NOTE OFF goes; the names and the gaps press nothing */
+      CGFloat (^laneY)(int) = ^CGFloat(int k) { return 281 + 14 * k + 6; };
+      steps0 = undoSteps;
+      click(padx(12), laneY(0));
+      CHECK(bits(12) == 1 && pitch(12) == UI_NO_PITCH && !strcmp(undoName, "AMP Trig"), "AMP's lane: %x, %d, %s", bits(12), pitch(12), undoName);
+      click(padx(12), laneY(2));
+      click(padx(12), laneY(1));
+      CHECK(bits(12) == 7 && !strcmp(undoName, "FILT Trig") && undoSteps == steps0 + 3, "all three by the lanes: %x", bits(12));
+      click(padx(12), laneY(0));
+      CHECK(bits(12) == 6, "AMP off again: %x", bits(12));
+      shiftTap(13);
+      click(padx(13), laneY(2));
+      CHECK(bits(13) == 4, "an LFO trig on a NOTE OFF: %x", bits(13));
+      const Buf before = save();
+      for (int k = 0; k < 3; ++k) { click(463, laneY(k)); click(padx(3) + 23, laneY(k)); }
+      const Buf after = save();
+      CHECK(before.n == after.n && !memcmp(before.d, after.d, before.n), "a lane's name or a gap pressed something");
+      const uint64_t cellOn = rectHash(NSMakeRect(padx(12) - 21, 295, 42, 13)), cellOff = rectHash(NSMakeRect(padx(14) - 21, 295, 42, 13));   /* FILT's row */
+      CHECK(cellOn != cellOff, "a lane's trig is not drawn");
+      {   /* on page 2 the lanes are steps 17-32's */
+         atomic_store(&q->length, 32);
+         atomic_store(&q->mask[UI_AMP], atomic_load(&q->mask[UI_AMP]) | 1ull << 28);
+         pump();
+         const uint64_t p1 = rectHash(NSMakeRect(padx(12) - 21, 281, 42, 13));
+         CGFloat (^pagex)(int) = ^CGFloat(int k) { return 1041 + 24 * k; };   /* as body's SCALE part has them */
+         click(pagex(1), SCALEY);
+         const uint64_t p2 = rectHash(NSMakeRect(padx(12) - 21, 281, 42, 13));
+         click(padx(11), laneY(1));
+         CHECK(p1 != p2 && (atomic_load(&q->mask[UI_FILT]) >> 27 & 1), "page 2's lanes");
+         click(padx(11), laneY(1));
+         click(pagex(0), SCALEY);
+      }
       /* the LEDs: the same for two notes on ALL, another for FILT alone, another for NOTE OFF */
       atomic_store(&q->mask[UI_FILT], atomic_load(&q->mask[UI_FILT]) | 1ull << 9);
       shiftTap(10);
