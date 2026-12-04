@@ -302,20 +302,45 @@ static Buf save(void) {
    Buf b;
    memset(&b, 0, sizeof b);
    clap_ostream_t os = {&b, w};
-   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 10), "save");   /* 8: KEYBOARD CAPTURE kept off; 10: patterns */
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 10 || b.d[7] == 11), "save");   /* 8: KEYBOARD CAPTURE kept off; 10: patterns; 11: notes */
    return b;
 }
 static Buf made;
 static void saveMade(void) { made = save(); }
 static double savedv(const Buf *b, int id) { uint64_t u = 0; double v; for (int k = 0; k < 8; ++k) u |= (uint64_t)b->d[8 + 8 * id + k] << (8 * k); memcpy(&v, &u, 8); return v; }
-static uint64_t trigs(void) { Buf b = save(); uint64_t t = 0; for (int i = 0; i < 8; ++i) t |= (uint64_t)b.d[PAT + i] << (8 * i); return t; }
-static int lockv(int step, int id) { Buf b = save(); return (int8_t)b.d[LOCKS + step * UI_LOCKS + id]; }
 /* the lock as the audio thread has it, a pin's hover included, which a saved state does not hold */
 static MtUi *ui_of(void) { return *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui"))); }
 static int heard(int step, int id) { MtUi *u = ui_of(); return atomic_load(&u->pat[u->cur].lock[step][id]); }   /* the pattern shown */
-static int length(void) { return save().d[PAT + 8]; }
-static int width(void) { Buf b = save(); return b.d[WIDTH] | b.d[WIDTH + 1] << 8; }
-static int speed(void) { return save().d[PAT + 9]; }
+/* The shown pattern in a saved state: where its FILT trigs (the trig mask before version 11), length and locks are, or NULL for
+ * an empty pattern, which a state of more than one pattern leaves out. */
+typedef struct { const uint8_t *trig, *length, *locks; } Saved;
+static Saved savedPat(const Buf *b) {
+   if (b->d[7] < 10) return (Saved){b->d + PAT, b->d + PAT + 8, b->d + LOCKS};
+   const BOOL v11 = b->d[7] == 11;
+   const int rec = 1 + (v11 ? UI_PAT_BYTES : 10 + UI_STEPS * UI_LOCKS), n = b->d[8 + 8 * NPARAM + 3], cur = V ? ui_of()->cur : 0;
+   const uint8_t *q = b->d + 8 + 8 * NPARAM + 4;
+   for (int j = 0; j < n; ++j, q += rec)
+      if (q[0] == cur) return v11 ? (Saved){q + 1 + 8, q + 1 + 40, q + 1 + 40 + 2 + UI_STEPS * (1 + UI_CHORD)} : (Saved){q + 1, q + 1 + 8, q + 1 + 10};
+   return (Saved){NULL, NULL, NULL};
+}
+/* Trigs on ALL, with no pitch: AMP, FILT, LFO and trigless on these steps, none on the rest. */
+static void setTrigs(MtPattern *q, uint64_t m) { for (int k = 0; k < UI_MASKS; ++k) atomic_store(&q->mask[k], k == UI_OFF ? 0 : m); }
+/* The shown pattern as states before version 11 held it: its FILT trigs as the old trig, no AMP, NOTE OFF, notes or chords. */
+static void oldStyle(void) {
+   MtUi *u = ui_of();
+   MtPattern *q = &u->pat[u->cur];
+   const uint64_t f = atomic_load(&q->mask[UI_FILT]);
+   for (int m = 0; m < UI_MASKS; ++m) atomic_store(&q->mask[m], m == UI_AMP || m == UI_OFF ? 0 : f);
+   for (int t = 0; t < UI_STEPS; ++t) {
+      atomic_store(&q->pitch[t], UI_NO_PITCH);
+      for (int c = 0; c < UI_CHORD; ++c) atomic_store(&q->chord[t][c], UI_NO_PITCH);
+   }
+}
+static uint64_t trigs(void) { Buf b = save(); const Saved q = savedPat(&b); uint64_t t = 0; for (int i = 0; q.trig && i < 8; ++i) t |= (uint64_t)q.trig[i] << (8 * i); return t; }
+static int lockv(int step, int id) { Buf b = save(); const Saved q = savedPat(&b); return q.locks ? (int8_t)q.locks[step * UI_LOCKS + id] : -1; }
+static int length(void) { Buf b = save(); const Saved q = savedPat(&b); return q.length ? q.length[0] : 16; }
+static int width(void) { Buf b = save(); const int at = b.d[7] >= 10 ? 8 + 8 * NPARAM : WIDTH; return b.d[at] | b.d[at + 1] << 8; }   /* 10 and 11: after the parameters */
+static int speed(void) { Buf b = save(); const Saved q = savedPat(&b); return q.length ? q.length[1] : 0; }
 static double val(int id) { double v; PA->get_value(P, (clap_id)id, &v); return v; }
 static void shot(const char *dir, const char *name) {
    if (!dir) return;
@@ -435,10 +460,15 @@ static BOOL ghost(int s, int k, double v) {
 }
 static NSRect padButton(int i, BOOL paste) { return NSMakeRect(padx(i) + (paste ? 1 : -26), 364, 25, 20); }
 static void clickButton(int i, BOOL paste) { const NSRect b = padButton(i, paste); click(NSMidX(b), NSMidY(b)); }
+/* Two steps alike: every trig, the pitch, the chord and every lock. */
 static BOOL sameStep(int a, int b) {
-   Buf x = save();
-   const uint64_t t = trigs();
-   return (t >> a & 1) == (t >> b & 1) && !memcmp(x.d + LOCKS + a * UI_LOCKS, x.d + LOCKS + b * UI_LOCKS, UI_LOCKS);
+   MtUi *u = ui_of();
+   MtPattern *q = &u->pat[u->cur];
+   for (int m = 0; m < UI_MASKS; ++m) if ((atomic_load(&q->mask[m]) >> a & 1) != (atomic_load(&q->mask[m]) >> b & 1)) return NO;
+   if (atomic_load(&q->pitch[a]) != atomic_load(&q->pitch[b])) return NO;
+   for (int c = 0; c < UI_CHORD; ++c) if (atomic_load(&q->chord[a][c]) != atomic_load(&q->chord[b][c])) return NO;
+   for (int i = 0; i < UI_LOCKS; ++i) if (atomic_load(&q->lock[a][i]) != atomic_load(&q->lock[b][i])) return NO;
+   return YES;
 }
 typedef struct { clap_input_events_t api; const clap_event_header_t *e; } One;
 static uint32_t one_size(const clap_input_events_t *x) { return ((const One *)x->ctx)->e ? 1 : 0; }
@@ -486,6 +516,7 @@ static const struct { const char *name; int shares; } parts[] = {
    {"loose pin", 1},
    {"pages", 1},
    {"patterns", 1},
+   {"notes", 1},
    {"titles", 1},
    {"knobs", 1},
    {"recording", 1},
@@ -1313,7 +1344,9 @@ int main(int argc, char **argv) {
       const Buf before = save();
       drag(lenx, SCALEY, -200);
       CHECK(length() == 64, "LEN drag up: %d", length());
-      CHECK(!memcmp(before.d + LOCKS, save().d + LOCKS, UI_STEPS * UI_LOCKS) && trigs() == t4, "full pages were overwritten");
+      const Buf after = save();
+      const Saved was = savedPat(&before), now = savedPat(&after);
+      CHECK(was.locks && now.locks && !memcmp(was.locks, now.locks, UI_STEPS * UI_LOCKS) && trigs() == t4, "full pages were overwritten");
       mouse(NSEventTypeLeftMouseDown, lenx, SCALEY, 0, 2);
       mouse(NSEventTypeLeftMouseUp, lenx, SCALEY, 0, 2);
       pump();
@@ -1877,7 +1910,15 @@ int main(int argc, char **argv) {
          cq = q->get_extension(q, CLAP_EXT_STATE_CONTEXT);
          sq = q->get_extension(q, CLAP_EXT_STATE);
          b = save(); b.pos = 0;
-         if (k == 3) { b.d[7] = 5; b.n -= 2; }
+         if (k == 3) {   /* as 0.5 to 0.8.3 saved it: the parameters before BANK and one empty pattern, no size */
+            Buf v = {0};
+            memcpy(v.d, b.d, PAT);
+            v.d[7] = 5;
+            v.d[PAT + 8] = 16;
+            memset(v.d + LOCKS, 0xff, UI_STEPS * UI_LOCKS);
+            v.n = WIDTH;
+            b = v;
+         }
          CHECK(q->init(q) && cq && (k == 0 ? cq->load(q, &is, CLAP_STATE_CONTEXT_FOR_PRESET) : k == 1 ? cq->load(q, &is, CLAP_STATE_CONTEXT_FOR_PROJECT) : sq->load(q, &is)), "load %d", k);
          CHECK(gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == (k == 0 || k == 3 ? 1710 : 1368), "load %d opens at %u", k, qw);
          gui->destroy(q);
@@ -1978,6 +2019,7 @@ int main(int argc, char **argv) {
       const uint64_t dim = rectHash(keep);
       CHECK(rectHash(NSMakeRect(1300, 331, 52, 10)) != rectHash(NSMakeRect(1300, 319, 52, 10)), "KEYBOARD CAPTURE's name is cut at its box");
       CHECK(rectHash(NSMakeRect(1296, 345, 2, 28)) == rectHash(NSMakeRect(1216, 345, 2, 28)), "the boxes of KEYBOARD CAPTURE and DEFAULT meet");
+      oldStyle();   /* a single pattern's state, as these sizes are */
       const int steps0 = undoSteps;
       dirties = 0;
       click(NSMidX(keep), y);
@@ -4307,6 +4349,95 @@ int main(int argc, char **argv) {
    }
    }
 
+   if (part("notes")) {
+   /* a step's notes in the editor (4.1 and 4.2, step 1): a tap places a trig on ALL with the last host note (C4 before one), or
+    * takes it away; with Shift a NOTE OFF; a host note while steps are held is theirs, and letting go is then no tap; the LED is
+    * the unit's colour on ALL (red: all three trigs; green: some; yellow: NOTE OFF) and the note shows on the pad */
+   {
+      P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
+      CHECK(P && P->init(P), "create for the notes");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false), "notes gui");
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->set_parent(P, &pw) && g->show(P), "notes parent/show");
+      V = W.contentView.subviews.firstObject;
+      flush();
+      pump();
+      CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
+      process(NULL, 0, false);
+      MtPattern *q = &ui_of()->pat[0];
+      unsigned (^bits)(int) = ^unsigned(int t) {
+         static const unsigned bit[UI_MASKS] = {1, 2, 4, 8, 0x40};
+         unsigned b = 0;
+         for (int m = 0; m < UI_MASKS; ++m) if (atomic_load(&q->mask[m]) >> t & 1) b |= bit[m];
+         return b;
+      };
+      int (^pitch)(int) = ^int(int t) { return atomic_load(&q->pitch[t]); };
+      void (^shiftTap)(int) = ^(int i) {
+         mouse(NSEventTypeLeftMouseDown, padx(i), PADY, NSEventModifierFlagShift, 1);
+         mouse(NSEventTypeLeftMouseUp, padx(i), PADY, NSEventModifierFlagShift, 1);
+         pump();
+      };
+      __block clap_event_note_t n = {{sizeof n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 67, 1.0};
+      void (^hostNote)(int) = ^(int key) { n.key = (int16_t)key; process(&n.header, 0, false); pump(); };
+      NSRect (^led)(int) = ^NSRect(int i) { return NSMakeRect(padx(i) - 21, 288, 42, 9); };
+      int steps0 = undoSteps;
+      click(padx(2), PADY);
+      CHECK(bits(2) == 0x47 && pitch(2) == 60 && undoSteps == steps0 + 1 && !strcmp(undoName, "Trig"), "a tap: %x, pitch %d, %s", bits(2), pitch(2), undoName);
+      {   /* its note, under the key */
+         static char seen[16];
+         seen[0] = 0;
+         Method m = class_getInstanceMethod(NSString.class, @selector(drawInRect:withAttributes:));
+         void (*real)(id, SEL, NSRect, NSDictionary *) = (void *)method_getImplementation(m);
+         IMP was = method_setImplementation(m, imp_implementationWithBlock(^(NSString *t, NSRect at, NSDictionary *a) {
+            if ([a[NSFontAttributeName] pointSize] == 9 && NSPointInRect(NSMakePoint(padx(2), 338), at)) snprintf(seen, sizeof seen, "%s", t.UTF8String);
+            real(t, @selector(drawInRect:withAttributes:), at, a);
+         }));
+         rectHash(NSMakeRect(padx(2) - 24, 280, 48, 84));
+         method_setImplementation(m, was);
+         CHECK(!strcmp(seen, "C4"), "the step's note: '%s'", seen);
+      }
+      click(padx(2), PADY);
+      CHECK(bits(2) == 0 && !strcmp(undoName, "Clear Trig"), "a second tap: %x, %s", bits(2), undoName);
+      shiftTap(3);
+      CHECK(bits(3) == 8 && !strcmp(undoName, "Note Off"), "Shift: NOTE OFF %x, %s", bits(3), undoName);
+      shiftTap(3);
+      CHECK(bits(3) == 0, "Shift again: %x", bits(3));
+      /* the last host note is the next trig's */
+      hostNote(67);
+      CHECK(!bits(5), "a host note with no step held placed nothing");
+      click(padx(5), PADY);
+      CHECK(bits(5) == 0x47 && pitch(5) == 67, "a tap after G4: %x, %d", bits(5), pitch(5));
+      /* steps held: a latched one, and one held by the mouse, which then is no tap */
+      right(padx(6), PADY);
+      steps0 = undoSteps;
+      hostNote(72);
+      CHECK(bits(6) == 0x47 && pitch(6) == 72 && undoSteps == steps0 + 1 && !strcmp(undoName, "Note"), "a held step's note: %x, %d, %s", bits(6), pitch(6), undoName);
+      right(padx(6), PADY);
+      mouse(NSEventTypeLeftMouseDown, padx(7), PADY, 0, 1);
+      hostNote(74);
+      mouse(NSEventTypeLeftMouseUp, padx(7), PADY, 0, 1);
+      pump();
+      CHECK(bits(7) == 0x47 && pitch(7) == 74, "the mouse's step: %x, %d", bits(7), pitch(7));
+      /* the LEDs: the same for two notes on ALL, another for FILT alone, another for NOTE OFF */
+      atomic_store(&q->mask[UI_FILT], atomic_load(&q->mask[UI_FILT]) | 1ull << 9);
+      shiftTap(10);
+      pump();
+      const uint64_t red = rectHash(led(5)), green = rectHash(led(9)), yellow = rectHash(led(10)), none = rectHash(led(11));
+      CHECK(red == rectHash(led(6)) && red != green && red != yellow && green != yellow && none != red && none != green && none != yellow, "the LEDs' colours");
+      shot(dir, "37_notes");
+      P->stop_processing(P);
+      P->deactivate(P);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+   }
+   }
+
    if (part("patterns")) {
    /* the editor shows and edits the pattern playing; stopped, BANK and NUMBER change it at once */
    {
@@ -4327,7 +4458,7 @@ int main(int argc, char **argv) {
       int (^asked)(void) = ^int { return (int)(16 * val(P_BANK) + val(P_NUMBER)); };
       const int steps0 = undoSteps;
       click(padx(2), PADY);
-      CHECK(ui->cur == 0 && atomic_load(&ui->pat[0].trig) == 1 << 2 && undoSteps == steps0 + 1, "a trig in A01");
+      CHECK(ui->cur == 0 && atomic_load(&ui->pat[0].mask[UI_FILT]) == 1 << 2 && undoSteps == steps0 + 1, "a trig in A01");
       ndirty = 0;
       pick(16);
       pump();
@@ -4336,18 +4467,18 @@ int main(int argc, char **argv) {
       right(padx(5), PADY);
       drag(kx(1, 5), ky(5), -30);
       right(padx(5), PADY);
-      CHECK(atomic_load(&ui->pat[16].trig) == 1 << 5 && heard(5, P_AMP + 5) > 64 && atomic_load(&ui->pat[0].trig) == 1 << 2
+      CHECK(atomic_load(&ui->pat[16].mask[UI_FILT]) == 1 << 5 && heard(5, P_AMP + 5) > 64 && atomic_load(&ui->pat[0].mask[UI_FILT]) == 1 << 2
             && atomic_load(&ui->pat[0].lock[5][P_AMP + 5]) == -1, "B01's own trig and lock");
       ndirty = 0;
       pick(0);
       pump();
       CHECK(ui->cur == 0 && redrawn(padx(5), PADY) && heard(5, P_AMP + 5) == -1, "A01 again");
-      /* both in the state, as version 10; a new instance shows the pattern BANK and NUMBER name */
+      /* both in the state, as version 11 (the taps placed notes); a new instance shows the pattern BANK and NUMBER name */
       Buf b;
       memset(&b, 0, sizeof b);
       clap_ostream_t os = {&b, w};
       pick(17);
-      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.d[7] == 10 && b.n == 8 + 8 * NPARAM + 4 + 2 * (1 + 10 + UI_STEPS * UI_LOCKS),
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.d[7] == 11 && b.n == 8 + 8 * NPARAM + 4 + 2 * (1 + UI_PAT_BYTES),
             "two patterns saved: version %d, %d bytes", b.d[7], (int)b.n);
       const clap_plugin_t *q = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
       clap_istream_t is = {&b, r};
@@ -4412,8 +4543,8 @@ int main(int argc, char **argv) {
       const int steps1 = undoSteps;
       click(pstX, bY);
       pump();
-      CHECK(atomic_load(&ui->pat[36].trig) == 1 << 2 && atomic_load(&ui->pat[36].length) == 16 && undoSteps == steps1 + 1 && !strcmp(undoName, "Paste Pattern"),
-            "pasted into C05: %llx, %d steps, %s", (unsigned long long)atomic_load(&ui->pat[36].trig), undoSteps - steps1, undoName);
+      CHECK(atomic_load(&ui->pat[36].mask[UI_FILT]) == 1 << 2 && atomic_load(&ui->pat[36].length) == 16 && undoSteps == steps1 + 1 && !strcmp(undoName, "Paste Pattern"),
+            "pasted into C05: %llx, %d steps, %s", (unsigned long long)atomic_load(&ui->pat[36].mask[UI_FILT]), undoSteps - steps1, undoName);
       later(0.3);
       pump();
       CHECK(has[0] == (1ull | 1ull << 16 | 1ull << 36) && !has[1], "C05 marked: %llx", (unsigned long long)has[0]);
@@ -4707,7 +4838,8 @@ int main(int argc, char **argv) {
       shot(poly ? NULL : dir, "29_recording");
       rec();
       CHECK(!armed() && undoSteps == 1 && !undoOpen && !undoCancels && !dirties && !strcmp(undoName, "Record"), "a pass: %d steps, '%s'", undoSteps, undoName);
-      CHECK((int8_t)made.d[LOCKS + 1 * UI_LOCKS + BASE] == second && (int8_t)made.d[LOCKS + 3 * UI_LOCKS + BASE] == first && savedv(&made, BASE) == 20, "the snapshot");
+      const Saved snap = savedPat(&made);
+      CHECK(snap.locks && (int8_t)snap.locks[1 * UI_LOCKS + BASE] == second && (int8_t)snap.locks[3 * UI_LOCKS + BASE] == first && savedv(&made, BASE) == 20, "the snapshot");
       rec();
       rec();
       CHECK(undoSteps == 1, "a pass with nothing in it: %d", undoSteps);
@@ -4726,7 +4858,7 @@ int main(int argc, char **argv) {
             atomic_store(&ui->pat[ui->cur].lock[3][VOL], 10);
             atomic_store(&ui->pat[ui->cur].lock[5][VOL], 120);
             atomic_store(&ui->pat[ui->cur].lock[8][VOL], 20);
-            atomic_store(&ui->pat[ui->cur].trig, 0x114ull);
+            setTrigs(&ui->pat[ui->cur], 0x114ull);
             setp(VOL, 64);
             clean();
             rec();
@@ -4798,7 +4930,7 @@ int main(int argc, char **argv) {
          stop();
          mod.amount = 0;
          process(&mod.header, 0, false);
-         atomic_store(&ui->pat[ui->cur].trig, 0);
+         setTrigs(&ui->pat[ui->cur], 0);
          /* not recording, a scroll is one gesture until a pause, its glide too, as ever */
          clean();
          scroll(vx, vy, 20, kCGScrollPhaseBegan, 0, YES);
@@ -4983,7 +5115,7 @@ int main(int argc, char **argv) {
 
       /* ERASE: each step that comes loses its trig and every lock */
       for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->pat[ui->cur].lock[t][i], i % 5 ? -1 : (int8_t)(i % 5 + t % 5));
-      atomic_store(&ui->pat[ui->cur].trig, 0xffffull);
+      setTrigs(&ui->pat[ui->cur], 0xffffull);
       clean();
       rec();
       clocks(2);
@@ -5001,11 +5133,12 @@ int main(int argc, char **argv) {
       clocks(6);
       CHECK(!atomic_load(&ui->erase) && trigs() == 0xfff9 && locksOn(3) > 0, "ERASE let go: %llx", trigs());
       rec();
-      CHECK(undoSteps == 1 && !strcmp(undoName, "Record") && made.d[PAT] == 0xf9 && (int8_t)made.d[LOCKS + 2 * UI_LOCKS] == -1, "an erasing pass: %d", undoSteps);
+      const Saved m = savedPat(&made);
+      CHECK(undoSteps == 1 && !strcmp(undoName, "Record") && m.trig && m.trig[0] == 0xf9 && (int8_t)m.locks[2 * UI_LOCKS] == -1, "an erasing pass: %d", undoSteps);
       /* a step that had only locks counts */
       stop();
       clean();
-      atomic_store(&ui->pat[ui->cur].trig, 0);
+      setTrigs(&ui->pat[ui->cur], 0);
       atomic_store(&ui->pat[ui->cur].lock[1][3], 5);
       rec();
       clocks(5);
@@ -5026,7 +5159,7 @@ int main(int argc, char **argv) {
       stop();
       clean();
       for (int t = 0; t < 16; ++t) for (int i = 0; i < UI_LOCKS; ++i) atomic_store(&ui->pat[ui->cur].lock[t][i], -1);
-      atomic_store(&ui->pat[ui->cur].trig, 0);
+      setTrigs(&ui->pat[ui->cur], 0);
       rec();
       clocks(2);
       mouse(DOWN, ex, ry, 0, 1);
@@ -5075,14 +5208,14 @@ int main(int argc, char **argv) {
       on.header.type = CLAP_EVENT_NOTE_OFF;
       process(&on.header, (now + 0.6) / 24.0, true);
       /* and a trig, the same */
-      atomic_store(&ui->pat[ui->cur].trig, 0xffffull);
+      setTrigs(&ui->pat[ui->cur], 0xffffull);
       clocks(2);
       mouse(DOWN, bx, by, 0, 1);
       mouse(DRAG, bx, by - 40, 0, 1);
       clocks(14);
       CHECK(active(BASE) > 33, "held over trigs: %d", active(BASE));
       mouse(UP, bx, by - 40, 0, 1);
-      atomic_store(&ui->pat[ui->cur].trig, 0);
+      setTrigs(&ui->pat[ui->cur], 0);
 
       /* what is turned in the second half of a step locks the next one; a note in this one ends it, and a stop before it sounds drops it */
       now = 6 * 10 + 2;
@@ -5187,11 +5320,11 @@ int main(int argc, char **argv) {
       clocks(2);
       mouse(DOWN, ex, ry, 0, 1);
       stop();
-      atomic_store(&ui->pat[ui->cur].trig, 0xffffull);
+      setTrigs(&ui->pat[ui->cur], 0xffffull);
       for (int n = 0; n < 20; ++n) process(NULL, (n + 0.3) / 24.0, true);
       CHECK(trigs() == 0xffff, "erased after the stop: %llx", trigs());
       mouse(UP, ex, ry, 0, 1);
-      atomic_store(&ui->pat[ui->cur].trig, 0);
+      setTrigs(&ui->pat[ui->cur], 0);
       stop();
       P->on_main_thread(P);
 

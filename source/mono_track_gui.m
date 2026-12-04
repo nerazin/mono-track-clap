@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_21_1
+#define MTEditorView MonoTrackEditorView_0_22_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
@@ -66,7 +66,7 @@ static NSColor *C(unsigned rgb, double a) {
    return [NSColor colorWithSRGBRed:(rgb >> 16 & 255) / 255.0 green:(rgb >> 8 & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:a];
 }
 enum : unsigned { BG = 0x141518, PANEL = 0x1d1f24, LINE = 0x31343c, TEXT = 0xd5d8df, MUTED = 0x858a96, VALUE = 0xeef1f6,
-                  LOCK = 0xffb020, MOD = 0xb18cff, TRIG = 0xff453a, TRIGLESS = 0x32d74b, NOTE = 0x4cc9ff, DARK = 0x101114,
+                  LOCK = 0xffb020, MOD = 0xb18cff, TRIG = 0xff453a, TRIGLESS = 0x32d74b, NOTE_OFF = 0xffd60a, NOTE = 0x4cc9ff, DARK = 0x101114,
                   FAST = 0xff5fa2, PLUME = 0x8fd3ff };   /* an LFO too quick for its graph's dot to follow; the dot's plume */
 
 /* A file of the user's Library. */
@@ -288,7 +288,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _sig[C_MAX];
    BOOL _keys;
    BOOL _focus;         /* the window had the keys when last drawn */
-   unsigned _heldMouse, _heldKey, _heldLatch, _edited;   /* step masks */
+   unsigned _heldMouse, _heldKey, _heldLatch, _edited, _downShift;   /* step masks; _downShift: pressed with Shift */
+   uint32_t _keySeen;                    /* the host note last seen (MtUi.key_in) */
    int _erasing;        /* what holds ERASE: 1 the mouse, 2 its key */
    int _recBy;          /* what pressed REC last and is still down, as above, or 0 */
    NSTimeInterval _recAt;
@@ -355,6 +356,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
    _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = -1;
    _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
+   _keySeen = atomic_load_explicit(&ui->key_in, memory_order_relaxed);
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                       options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
                                                         owner:self userInfo:nil]];
@@ -482,6 +484,14 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const clap_param_info_t *i = &_info[ident];
    return i->max_value > i->min_value ? (v - i->min_value) / (i->max_value - i->min_value) : 0;
 }
+/* A step's trig byte, as the unit's: AMP 1, FILT 2, LFO 4, NOTE OFF 8, trigless 0x40. */
+- (unsigned)bits:(int)step {
+   static const unsigned bit[UI_MASKS] = {1, 2, 4, 8, 0x40};
+   unsigned b = 0;
+   for (int m = 0; m < UI_MASKS; ++m) if (atomic_load_explicit(&[self pat]->mask[m], memory_order_relaxed) >> step & 1) b |= bit[m];
+   return b;
+}
+- (int)lastKey { const uint32_t k = atomic_load_explicit(&_ui->key_in, memory_order_relaxed); return k ? (int)(k & 0x7f) : 60; }
 - (unsigned)stepPages:(int)step {
    unsigned pages = 0;
    for (int id = 0; id < UI_LOCKS; ++id)
@@ -1072,7 +1082,7 @@ static const CGFloat kListRow = 18;
    return (_heldLatch >> step & 1) || ((_heldKey >> step & 1) && CACurrentMediaTime() - _downAt[step] >= kTapSeconds);
 }
 - (BOOL)stepHasContent:(int)step {
-   return (atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> step & 1) || [self stepPages:step];
+   return [self bits:step] || [self stepPages:step];
 }
 /* The same for a page, above the page buttons: shown while it is selected. */
 - (BOOL)copyButtonShown:(const Ctl *)c {
@@ -1101,16 +1111,26 @@ static const CGFloat kListRow = 18;
 - (void)copyStep:(int)step {
    const MtPattern *q = [self pat];
    _ui->clip_full = 1;
-   _ui->clip_trig = atomic_load_explicit(&q->trig, memory_order_relaxed) >> step & 1;
+   _ui->clip_bits = (int)[self bits:step];
+   _ui->clip_pitch = atomic_load_explicit(&q->pitch[step], memory_order_relaxed);
+   for (int c = 0; c < UI_CHORD; ++c) _ui->clip_chord[c] = atomic_load_explicit(&q->chord[step][c], memory_order_relaxed);
    for (int id = 0; id < UI_LOCKS; ++id) _ui->clip_lock[id] = atomic_load_explicit(&q->lock[step][id], memory_order_relaxed);
 }
-/* Replaces the step: its trig and every lock. */
+/* Replaces the step: its trigs, pitch, chord and every lock, as the unit's NOTE COPY. */
 - (void)pasteStep:(int)step {
    MtPattern *q = [self pat];
    for (int id = 0; id < UI_LOCKS; ++id) atomic_store_explicit(&q->lock[step][id], _ui->clip_lock[id], memory_order_relaxed);
-   if (_ui->clip_trig) atomic_fetch_or_explicit(&q->trig, 1ull << step, memory_order_relaxed);
-   else atomic_fetch_and_explicit(&q->trig, ~(1ull << step), memory_order_relaxed);
+   [self setBits:(unsigned)_ui->clip_bits step:step];
+   atomic_store_explicit(&q->pitch[step], (uint8_t)_ui->clip_pitch, memory_order_relaxed);
+   for (int c = 0; c < UI_CHORD; ++c) atomic_store_explicit(&q->chord[step][c], _ui->clip_chord[c], memory_order_relaxed);
    mt_ui_pattern_changed(_p, "Paste Step");
+}
+- (void)setBits:(unsigned)b step:(int)step {
+   static const unsigned bit[UI_MASKS] = {1, 2, 4, 8, 0x40};
+   MtPattern *q = [self pat];
+   for (int m = 0; m < UI_MASKS; ++m)
+      if (b & bit[m]) atomic_fetch_or_explicit(&q->mask[m], 1ull << step, memory_order_relaxed);
+      else atomic_fetch_and_explicit(&q->mask[m], ~(1ull << step), memory_order_relaxed);
 }
 
 /* The LED above a trig. The whole bar is the unit's LED colour (red trig, green
@@ -1121,19 +1141,20 @@ static const CGFloat kListRow = 18;
 - (int)pulseLevel { return (int)lround([self pulse] * 8); }
 - (void)drawPad:(const Ctl *)c {
    const int step = [self stepOf:c->id];
-   const BOOL trig = atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> step & 1;
-   const unsigned pages = [self stepPages:step];
+   const unsigned bits = [self bits:step], pages = [self stepPages:step];
+   const BOOL trig = (bits & 7) == 7;   /* the unit's ALL: red with all three trigs, green with some or none, yellow NOTE OFF */
+   const int pitch = bits & 0x47 ? atomic_load_explicit(&[self pat]->pitch[step], memory_order_relaxed) : UI_NO_PITCH;
    const BOOL held = [self held] >> c->id & 1, latched = _heldLatch >> c->id & 1;
    const BOOL playing = [self playing] == step;
    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
    CGContextSaveGState(g);
    if (step >= [self length]) CGContextSetAlpha(g, 0.3);   /* past the pattern's end: kept, not played */
    const CGFloat cx = NSMidX(c->r), top = c->r.origin.y + 8, a = pages ? [self pulseLevel] / 8.0 : 1;
-   const unsigned base = trig ? TRIG : pages ? TRIGLESS : LINE;
+   const unsigned base = bits & 8 ? NOTE_OFF : trig ? TRIG : bits || pages ? TRIGLESS : LINE;
    for (int i = 0; i < 7; ++i) {
       const NSRect cell = NSMakeRect(cx - 21 + i * 6, top, 5, 9);
       const BOOL locked = pages >> i & 1;
-      fillRound(cell, 1.2, locked ? C(LOCK, a) : C(base, base == LINE ? 1 : trig || pages ? a : 1));
+      fillRound(cell, 1.2, locked ? C(LOCK, a) : C(base, base == LINE ? 1 : a));
    }
    if (playing) fillRound(NSMakeRect(cx - 21, top + 11, 41, 2), 1, C(VALUE, 1));
 
@@ -1145,8 +1166,14 @@ static const CGFloat kListRow = 18;
    ring.lineWidth = held || playing ? 2 : 1;
    if (latched) { const CGFloat dash[2] = {4, 3}; [ring setLineDash:dash count:2 phase:0]; }
    [ring stroke];
-   drawText(c->label, NSMakeRect(pad.origin.x, pad.origin.y + 12, pad.size.width, 18), 14, NSFontWeightSemibold,
+   drawText(c->label, NSMakeRect(pad.origin.x, pad.origin.y + (pitch == UI_NO_PITCH ? 12 : 7), pad.size.width, 18), 14, NSFontWeightSemibold,
             held ? C(LOCK, 1) : [self keysReach] ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
+   if (pitch != UI_NO_PITCH) {   /* the step's note, under its key */
+      static const char *const names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+      char t[8];
+      snprintf(t, sizeof t, "%s%d", names[pitch % 12], pitch / 12 - 1);
+      drawText(t, NSMakeRect(pad.origin.x, pad.origin.y + 24, pad.size.width, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentCenter);
+   }
    const int note = [self noteLevel:step];
    if (note) fillRound(NSMakeRect(cx - 21, c->r.origin.y + 75, 42, 3), 1.5, C(NOTE, note / 16.0));
    CGContextRestoreGState(g);
@@ -1509,7 +1536,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    default: {
       const int t = [self stepOf:c->id];
       const unsigned pages = [self stepPages:t];
-      h = mix(mix(mix(h, t), atomic_load_explicit(&[self pat]->trig, memory_order_relaxed) >> t & 1), pages);
+      h = mix(mix(mix(mix(h, t), [self bits:t]), atomic_load_explicit(&[self pat]->pitch[t], memory_order_relaxed)), pages);
       h = mix(mix(h, [self held] >> c->id & 1), _heldLatch >> c->id & 1);
       h = mix(mix(mix(h, [self playing] == t), [self keysReach]), t >= [self length]);
       return mix(mix(h, pages ? [self pulseLevel] : 0), [self noteLevel:t]);
@@ -1526,6 +1553,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (![self armed]) _erasing = 0;
    if ([self focused] != _focus) { _focus = !_focus; self.needsDisplay = YES; }   /* its frame */
    if (_page > [self lastPage]) [self showPage:0];   /* the pattern got shorter: back to the first page, as the unit goes */
+   const uint32_t key = atomic_load_explicit(&_ui->key_in, memory_order_relaxed);
+   if (key != _keySeen) {
+      _keySeen = key;
+      if ([self held]) [self noteSteps:[self heldSteps] key:(int)(key & 0x7f)];
+   }
    for (int t = 0; t < UI_STEPS; ++t) {
       const uint32_t n = atomic_load_explicit(&_ui->notes[t], memory_order_relaxed);
       if (n != _noteSeen[t]) { _noteSeen[t] = n; _noteAt[t] = CACurrentMediaTime(); }
@@ -1907,14 +1939,34 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    mt_ui_rec_hold(_p, ident, x);
    mt_ui_rec_turn(_p, ident, x);
 }
-- (void)toggleTrig:(int)step {
-   atomic_fetch_xor_explicit(&[self pat]->trig, 1ull << [self stepOf:step], memory_order_relaxed);
-   mt_ui_pattern_changed(_p, "Trig");
+/* A tap places a trig on ALL, the unit's TRIG SELECT default: the three trigs with the last note played (0x47), or takes a
+ * step's trigs away (0x4f). With Shift it is a NOTE OFF, the unit's FUNCTION + TRIG. */
+- (void)toggleTrig:(int)pad {
+   const int t = [self stepOf:pad];
+   const unsigned b = [self bits:t];
+   const BOOL shift = (_downShift >> pad & 1) != 0, all = !shift && (b & 7) != 7, off = shift && !(b & 8);
+   [self setBits:all ? 0x47 : off ? 8 : 0 step:t];
+   if (all) atomic_store_explicit(&[self pat]->pitch[t], (uint8_t)[self lastKey], memory_order_relaxed);
+   mt_ui_pattern_changed(_p, off ? "Note Off" : all ? "Trig" : "Clear Trig");
 }
-- (void)padDown:(int)step { _downAt[step] = CACurrentMediaTime(); _edited &= ~(1u << step); }
+- (void)padDown:(int)step shift:(BOOL)shift {
+   _downAt[step] = CACurrentMediaTime();
+   _edited &= ~(1u << step);
+   _downShift = shift ? _downShift | 1u << step : _downShift & ~(1u << step);
+}
 /* A tap toggles the trig; a longer press, or one that edited a lock, leaves it alone. */
 - (void)padUp:(int)step {
    if (!(_edited >> step & 1) && CACurrentMediaTime() - _downAt[step] < kTapSeconds) [self toggleTrig:step];
+}
+/* A host's note while steps are held: theirs, with the three trigs, as a key played while holding a [TRIG] on the unit. */
+- (void)noteSteps:(uint64_t)steps key:(int)key {
+   for (int t = 0; t < UI_STEPS; ++t)
+      if (steps >> t & 1) {
+         [self setBits:0x47 step:t];
+         atomic_store_explicit(&[self pat]->pitch[t], (uint8_t)key, memory_order_relaxed);
+      }
+   _edited |= [self held];   /* letting go is no tap */
+   mt_ui_pattern_changed(_p, "Note");
 }
 /* ERASE, until its button and its key are both up, or REC is off (see tick:). */
 - (void)erase:(BOOL)on by:(int)who {
@@ -2000,7 +2052,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_PAD:
       if (e.modifierFlags & NSEventModifierFlagControl) { _heldLatch ^= 1u << c->id; return; }   /* ctrl-click is right-click */
       _heldMouse |= 1u << c->id;
-      [self padDown:c->id];
+      [self padDown:c->id shift:(e.modifierFlags & NSEventModifierFlagShift) != 0];
       _dragCtl = i;
       break;
    case C_TAB:
@@ -2236,7 +2288,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (e.isARepeat) return;
    if (k < UI_PAGE) {
       _heldKey |= 1u << k;
-      [self padDown:k];
+      [self padDown:k shift:(e.modifierFlags & NSEventModifierFlagShift) != 0];
    } else if (_pin < 0) {   /* what their buttons do, which a pin on its way leaves alone */
       if (k == K_REC) [self rec:YES by:2];
       else if (k == K_ERASE) [self erase:YES by:2];

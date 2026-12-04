@@ -14,12 +14,19 @@ enum {
    P_BANK = P_ASSIGN + 12, P_PAT_NOW, P_NUMBER, NPARAM   /* the pattern asked for, 16 x BANK (A-H) + NUMBER (1-16), and PATTERN CHANGE:
                                                           * at its end (0) or now (1); 78 was PATTERN, A01-H16, before 0.21.0 */
 };
-enum { UI_STEPS = 64, UI_PAGE = 16, UI_LOCKS = 56, UI_VOICES = 6, UI_PATTERNS = 128 };
+enum { UI_STEPS = 64, UI_PAGE = 16, UI_LOCKS = 56, UI_VOICES = 6, UI_PATTERNS = 128, UI_CHORD = 5 };
+/* A step's trigs, the unit's masks (pattern + 8t + 0x30·bit): its trig byte has AMP 1, FILT 2, LFO 4, NOTE OFF 8 and
+ * trigless 0x40, which a placed step keeps when its three trigs go (a note on ALL sets 0x47). */
+enum { UI_AMP, UI_FILT, UI_LFO, UI_OFF, UI_NONE, UI_MASKS };
+enum { UI_ALL = 0x47, UI_NO_PITCH = 0xff };
+enum { UI_PAT_BYTES = UI_MASKS * 8 + 2 + UI_STEPS * (1 + UI_CHORD + UI_LOCKS) };   /* a pattern as a state (version 11) holds it */
 
 /* Written by the editor or the audio thread, read by the other: all relaxed. */
 typedef struct {
-   _Atomic uint64_t trig;                     /* the steps with a trig */
+   _Atomic uint64_t mask[UI_MASKS];           /* the steps with each trig */
    _Atomic int8_t length, speed;              /* SCALE SETUP: 2-64 steps; 1X 2X 3/4X 3/2X */
+   _Atomic uint8_t pitch[UI_STEPS];           /* each step's note, UI_NO_PITCH for none (pitchless) */
+   _Atomic uint8_t chord[UI_STEPS][UI_CHORD]; /* more notes on a step, played in POLY; UI_NO_PITCH ends them */
    _Atomic int8_t lock[UI_STEPS][UI_LOCKS];   /* each step's locked values, -1 for none */
 } MtPattern;
 
@@ -32,6 +39,7 @@ typedef struct {
    _Atomic float mod[NPARAM];                 /* the host's modulation amount */
    _Atomic float bpm, bar;                    /* the host's tempo, and its bar in whole notes */
    _Atomic uint32_t notes[UI_STEPS];          /* MIDI notes that landed on each step, counted */
+   _Atomic uint32_t key_in;                   /* the last host note: a count << 8 | the key, 0 before the first */
    /* each LFO as it runs, on the track (POLY: the newest voice) */
    _Atomic int32_t lfo_pos[3];                /* place in the cycle, 0..0x800000 */
    _Atomic int32_t lfo_inc[3];                /* the step it moves by, 384 samples apart */
@@ -49,13 +57,15 @@ typedef struct {
    _Atomic int rec_hold;                      /* the knob held down, id << 8 | value, or -1 */
    _Atomic int8_t live[UI_LOCKS];             /* a value just recorded, to sound at once, or -1 */
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
-   int clip_full, clip_trig;
+   int clip_full, clip_bits, clip_pitch;
+   uint8_t clip_chord[UI_CHORD];
    int8_t clip_lock[UI_LOCKS];
    int page_full;                   /* and the copied page */
-   uint16_t page_trig;
+   uint16_t page_mask[UI_MASKS];
+   uint8_t page_pitch[UI_PAGE], page_chord[UI_PAGE][UI_CHORD];
    int8_t page_lock[UI_PAGE][UI_LOCKS];
    int pat_full;                    /* and the copied pattern, as a state holds one */
-   uint8_t pat_clip[10 + UI_STEPS * UI_LOCKS];
+   uint8_t pat_clip[UI_PAT_BYTES];
    /* an LFO's pin on its way to a knob, main thread only: what is heard meanwhile is not saved */
    int pin;                         /* the LFO, or -1 */
    int pin_kit[2];                  /* PAGE and DEST as it was, */

@@ -183,9 +183,44 @@ static double wobble(const float *x, int a, int b) {
 
 typedef struct { int at, key, on; } Sched;
 typedef struct { int step, id, v; } LockAt;
-typedef struct { uint64_t trig; LockAt lock[4]; int nlock, stop_at, wobble; double bpm; int length, speed; double start; } Pattern;
+/* trig: FILT and LFO trigs (and trigless), as states before version 11 had; amp, off, pitches and chords make it version 11. */
+typedef struct { int step, key; } StepNote;
+typedef struct { uint64_t trig; LockAt lock[4]; int nlock, stop_at, wobble; double bpm; int length, speed; double start;
+                 uint64_t amp, off, none; StepNote note[8]; int nnote; StepNote chord[4]; int nchord; } Pattern;
 
 /* Runs a schedule of notes, with an optional pattern on a playing transport from beat 0. */
+/* A version 11 state of a fresh one's parameters with pattern A01: masks AMP, FILT, LFO, NOTE OFF, trigless (FILT, LFO and
+ * trigless are trig's, trigless AMP's too), length, speed, pitches, chords, locks. */
+#define P11 (5 * 8 + 2 + 64 * (1 + 5 + 56))
+static Buffer v11(const clap_plugin_t *p, const Pattern *pat) {
+   Buffer b = {{0}, 0, 0}, v = {{0}, 0, 0};
+   clap_ostream_t os = {&b, buf_write};
+   CHECK(((const clap_plugin_state_t *)p->get_extension(p, CLAP_EXT_STATE))->save(p, &os) && b.size >= 8 + 8 * V8PARAM, "save");
+   memcpy(v.data, b.data, 8 + 8 * V8PARAM);
+   v.data[7] = 11;
+   const double zero = 0;
+   for (int i = V8PARAM; i < NPARAM; ++i) memcpy(v.data + 8 + 8 * i, &zero, 8);
+   uint8_t *q = v.data + 8 + 8 * NPARAM;
+   q[3] = 1;
+   q[4] = 0;   /* A01 */
+   q += 5;
+   const uint64_t m[5] = {pat->amp, pat->trig, pat->trig, pat->off, pat->trig | pat->amp | pat->none};
+   for (int k = 0; k < 5; ++k)
+      for (int i = 0; i < 8; ++i) q[8 * k + i] = (uint8_t)(m[k] >> (8 * i));
+   q[40] = (uint8_t)(pat->length ? pat->length : 16);
+   q[41] = (uint8_t)pat->speed;
+   memset(q + 42, 0xff, 64 * 6);
+   memset(q + 42 + 64 * 6, 0xff, 64 * 56);
+   for (int i = 0; i < pat->nnote; ++i) q[42 + pat->note[i].step] = (uint8_t)pat->note[i].key;
+   for (int i = 0; i < pat->nchord; ++i) {
+      uint8_t *c = q + 42 + 64 + 5 * pat->chord[i].step;
+      while (*c != 0xff) ++c;
+      *c = (uint8_t)pat->chord[i].key;
+   }
+   for (int i = 0; i < pat->nlock; ++i) q[42 + 64 * 6 + pat->lock[i].step * 56 + pat->lock[i].id] = (uint8_t)pat->lock[i].v;
+   v.size = (uint64_t)(q + P11 - v.data);
+   return v;
+}
 static void schedule(int m, const Set *set, int nset, const Sched *notes, int nnotes, const Pattern *pat, float *l, float *r, int frames) {
    const clap_plugin_t *p = create(m);
    set_params(p, set, nset);
@@ -195,11 +230,14 @@ static void schedule(int m, const Set *set, int nset, const Sched *notes, int nn
       clap_istream_t is = {&b, buf_read};
       const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
       CHECK(st->save(p, &os) && b.size == STATE_SIZE, "save");
-      uint8_t *q = b.data + PAT;
-      for (int i = 0; i < 8; ++i) q[i] = (uint8_t)(pat->trig >> (8 * i));
-      q[8] = (uint8_t)(pat->length ? pat->length : 16);
-      q[9] = (uint8_t)pat->speed;
-      for (int i = 0; i < pat->nlock; ++i) q[10 + pat->lock[i].step * 56 + pat->lock[i].id] = (uint8_t)pat->lock[i].v;
+      if (pat->amp || pat->off || pat->none || pat->nnote || pat->nchord) b = v11(p, pat);
+      else {
+         uint8_t *q = b.data + PAT;
+         for (int i = 0; i < 8; ++i) q[i] = (uint8_t)(pat->trig >> (8 * i));
+         q[8] = (uint8_t)(pat->length ? pat->length : 16);
+         q[9] = (uint8_t)pat->speed;
+         for (int i = 0; i < pat->nlock; ++i) q[10 + pat->lock[i].step * 56 + pat->lock[i].id] = (uint8_t)pat->lock[i].v;
+      }
       CHECK(st->load(p, &is), "load pattern");
    }
    CHECK(p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
@@ -248,7 +286,8 @@ static void schedule(int m, const Set *set, int nset, const Sched *notes, int nn
    p->destroy(p);
    for (int i = 0; i < frames; ++i) CHECK(isfinite(l[i]) && isfinite(r[i]), "not finite at %d", i);
 }
-/* Patterns, in a version 9 or 10 state made from a fresh one's: each its number, trigs, length, speed and up to two locks.
+/* Patterns, in a version 9, 10 or 11 state made from a fresh one's: each its number, trigs, length, speed and up to two locks.
+ * A trig is FILT and LFO before version 11; in 11 it is AMP, FILT and LFO with no pitch, so it ends locks.
  * want is the pattern asked for, 0-127: version 9's PATTERN, version 10's 16 x BANK + NUMBER. */
 typedef struct { int k; uint64_t trig; int length, speed; LockAt lock[2]; int nlock; } Pat;
 static Buffer state(const clap_plugin_t *p, int version, double want, double now, const Pat *pats, int npat) {
@@ -260,17 +299,19 @@ static Buffer state(const clap_plugin_t *p, int version, double want, double now
    const double bank = floor(want / 16), number = fmod(want, 16);
    memcpy(v.data + 8 + 8 * BANK, version == 9 ? &want : &bank, 8);   /* little-endian doubles, as the plug-in writes them */
    memcpy(v.data + 8 + 8 * PAT_NOW, &now, 8);
-   if (version == 10) memcpy(v.data + 8 + 8 * NUMBER, &number, 8);
+   if (version >= 10) memcpy(v.data + 8 + 8 * NUMBER, &number, 8);
    uint8_t *q = v.data + 8 + 8 * (version == 9 ? V9PARAM : NPARAM);
    q[3] = (uint8_t)npat;
    q += 4;
-   for (int j = 0; j < npat; ++j, q += 1 + PAT_BYTES) {
+   const int masks = version == 11 ? 5 : 1, lock = masks * 8 + 2 + (version == 11 ? 64 * 6 : 0);
+   for (int j = 0; j < npat; ++j, q += 1 + lock + 64 * 56) {
       q[0] = (uint8_t)pats[j].k;
-      for (int i = 0; i < 8; ++i) q[1 + i] = (uint8_t)(pats[j].trig >> (8 * i));
-      q[9] = (uint8_t)(pats[j].length ? pats[j].length : 16);
-      q[10] = (uint8_t)pats[j].speed;
-      memset(q + 11, 0xff, 64 * 56);
-      for (int i = 0; i < pats[j].nlock; ++i) q[11 + pats[j].lock[i].step * 56 + pats[j].lock[i].id] = (uint8_t)pats[j].lock[i].v;
+      for (int m = 0; m < masks; ++m)
+         for (int i = 0; i < 8; ++i) q[1 + 8 * m + i] = (uint8_t)(m == 3 ? 0 : pats[j].trig >> (8 * i));   /* 11: all but NOTE OFF */
+      q[1 + 8 * masks] = (uint8_t)(pats[j].length ? pats[j].length : 16);
+      q[2 + 8 * masks] = (uint8_t)pats[j].speed;
+      memset(q + 1 + 8 * masks + 2, 0xff, lock - 8 * masks - 2 + 64 * 56);
+      for (int i = 0; i < pats[j].nlock; ++i) q[1 + lock + pats[j].lock[i].step * 56 + pats[j].lock[i].id] = (uint8_t)pats[j].lock[i].v;
    }
    v.size = (uint64_t)(q - v.data);
    return v;
@@ -282,7 +323,7 @@ typedef struct { const Pat *pats; int npat; double want, now; const Move *moves;
 static void play(const Set *set, int nset, const Song *song, float *l, int frames) {
    const clap_plugin_t *p = create(2);
    set_params(p, set, nset);
-   Buffer v = state(p, 10, song->want, song->now, song->pats, song->npat);
+   Buffer v = state(p, 11, song->want, song->now, song->pats, song->npat);
    clap_istream_t is = {&v, buf_read};
    CHECK(((const clap_plugin_state_t *)p->get_extension(p, CLAP_EXT_STATE))->load(p, &is), "load the patterns");
    CHECK(p->activate(p, 44100, 1, 512) && p->start_processing(p), "activate");
@@ -1541,18 +1582,78 @@ int main(int argc, char **argv) {
          CHECK(diff(l, base_l, 8 * S + 800, N) > 1e-4, "a trig must restart the LFO");
       }
 
-      /* a lock, then the kit value at the next trig */
-      pt = (Pattern){1 << 0 | 1 << 8, {{0, AMP + 5, 0}}, 1};
+      /* a lock, then the kit value at the next AMP trig (pitchless here: the held note's pitch goes on) */
+      pt = (Pattern){1 << 0 | 1 << 8, {{0, AMP + 5, 0}}, 1, .amp = 1 << 0 | 1 << 8};
       schedule(2, hold, 3, key, 1, &pt, l, r, N);
       CHECK(rms(l, 400, 8 * S - 400) < 1e-6, "VOL locked to 0: %g", rms(l, 400, 8 * S - 400));
       CHECK(rms(l, 8 * S + 600, 10 * S) > 1e-3, "the kit VOL returns at the next trig");
 
-      /* a trigless lock acts at its step and holds until the next trig */
-      pt = (Pattern){1 << 8, {{4, AMP + 5, 0}}, 1};
+      /* a trigless lock acts at its step and holds until the next AMP trig */
+      pt = (Pattern){1 << 8, {{4, AMP + 5, 0}}, 1, .amp = 1 << 8};
       schedule(2, hold, 3, key, 1, &pt, l, r, N);
       CHECK(rms(l, 800, 4 * S - 200) > 1e-3, "before the trigless lock");
       CHECK(rms(l, 4 * S + 800, 8 * S - 200) < 1e-5, "after the trigless lock: %g", rms(l, 4 * S + 800, 8 * S - 200));
       CHECK(rms(l, 8 * S + 800, 10 * S) > 1e-3, "back at the next trig");
+
+      /* notes from the steps (version 11): a pitch with AMP, FILT and LFO plays the machine at velocity 100, no MIDI note needed;
+       * the step after's note ends it first (an octave up here) */
+      {
+         Set n[3] = {{AMP + 2, 127}, {AMP + 3, 0}, {LEVEL, 100}};   /* DEC 127: a note sounds until it ends; REL 0: it ends at once */
+         pt = (Pattern){1 << 0 | 1 << 8, .amp = 1 << 0 | 1 << 8, .note = {{0, 60}, {8, 72}}, .nnote = 2};
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         const int c4 = crossings(l, 2000, 2000 + 4 * S), c5 = crossings(l, 8 * S + 2000, 12 * S + 2000);
+         CHECK(rms(l, 400, 8 * S - 400) > 1e-3 && rms(l, 8 * S + 400, 16 * S - 400) > 1e-3, "notes from the steps: %g %g", rms(l, 400, 8 * S - 400), rms(l, 8 * S + 400, 16 * S - 400));
+         CHECK(c4 > 25 && fabs((double)c5 / c4 - 2) < 0.1, "an octave up on step 8: %d, then %d crossings", c4, c5);
+         /* MIDI TRIGS are the host's notes' alone */
+         Set off[4] = {{AMP + 2, 127}, {AMP + 3, 0}, {LEVEL, 100}, {TRIG_SYN, 0}};
+         schedule(2, off, 4, NULL, 0, &pt, base_l, base_r, N);
+         CHECK(diff(l, base_l, 0, N) < 1e-7, "MIDI TRIG SYN off silenced a step's note");
+         /* NOTE OFF ends it, and a pitchless AMP trig plays the last pitch again */
+         pt = (Pattern){1 << 0, .amp = 1 << 0 | 1 << 8, .off = 1 << 4, .note = {{0, 60}}, .nnote = 1};
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         CHECK(rms(l, 400, 4 * S - 400) > 1e-3 && rms(l, 4 * S + 3000, 8 * S - 400) < 1e-5 && rms(l, 8 * S + 400, 12 * S) > 1e-3,
+               "NOTE OFF on step 4, AMP on 8: %g %g %g", rms(l, 400, 4 * S - 400), rms(l, 4 * S + 3000, 8 * S - 400), rms(l, 8 * S + 400, 12 * S));
+         CHECK(fabs((double)crossings(l, 8 * S + 2000, 12 * S + 2000) / c4 - 1) < 0.05, "the pitchless trig's pitch: %d crossings", crossings(l, 8 * S + 2000, 12 * S + 2000));
+         /* a trigless step's pitch: the note goes on, at the new pitch */
+         pt = (Pattern){1 << 0, .amp = 1 << 0, .none = 1 << 8, .note = {{0, 60}, {8, 72}}, .nnote = 2};
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         CHECK(rms(l, 8 * S - 2000, 8 * S + 2000) > 1e-3 && fabs((double)crossings(l, 8 * S + 2000, 12 * S + 2000) / c5 - 1) < 0.05, "a trigless step's pitch: %d crossings", crossings(l, 8 * S + 2000, 12 * S + 2000));
+         /* without the trigless bit its pitch does nothing */
+         pt.none = 0;
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         CHECK(fabs((double)crossings(l, 8 * S + 2000, 12 * S + 2000) / c4 - 1) < 0.05, "a pitch on a step with no trig: %d crossings", crossings(l, 8 * S + 2000, 12 * S + 2000));
+         /* stop ends the sequencer's note */
+         pt = (Pattern){1 << 0, .amp = 1 << 0, .note = {{0, 60}}, .nnote = 1};
+         pt.stop_at = 4 * S;
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         CHECK(rms(l, 400, 4 * S - 400) > 1e-3 && rms(l, 4 * S + 3000, N) < 1e-5, "stop: %g", rms(l, 4 * S + 3000, N));
+         /* NOTE OFF with no note of the sequencer's held: the AMP's release, here of a pitchless trig's sound */
+         pt = (Pattern){1 << 0, .amp = 1 << 0, .off = 1 << 4};
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         CHECK(rms(l, 400, 4 * S - 400) > 1e-3 && rms(l, 4 * S + 3000, 8 * S) < 1e-5, "a release with no note held: %g", rms(l, 4 * S + 3000, 8 * S));
+         /* in POLY a note's note-off comes before the next note: one voice sounds, as in mono */
+         {
+            Set poly1[4] = {{AMP + 2, 127}, {AMP + 3, 0}, {LEVEL, 100}, {POLY, 1}};
+            pt = (Pattern){1 << 0 | 1 << 8, .amp = 1 << 0 | 1 << 8, .note = {{0, 60}, {8, 67}}, .nnote = 2};
+            schedule(2, poly1, 4, NULL, 0, &pt, l, r, N);
+            schedule(2, poly1, 4, NULL, 0, &(Pattern){1 << 8, .amp = 1 << 8, .note = {{8, 67}}, .nnote = 1}, base_l, base_r, N);
+            CHECK(rms(l, 8 * S + 3000, 12 * S) < 1.15 * rms(base_l, 8 * S + 3000, 12 * S), "POLY: the first note went on: %g against %g", rms(l, 8 * S + 3000, 12 * S), rms(base_l, 8 * S + 3000, 12 * S));
+         }
+         /* a chord: three voices in POLY, one note alone otherwise */
+         Set poly[4] = {{AMP + 2, 127}, {AMP + 3, 0}, {LEVEL, 100}, {POLY, 1}};
+         pt = (Pattern){1 << 0, .amp = 1 << 0, .note = {{0, 60}}, .nnote = 1};
+         schedule(2, poly, 4, NULL, 0, &pt, base_l, base_r, N);
+         pt.chord[0] = (StepNote){0, 64}; pt.chord[1] = (StepNote){0, 67}; pt.nchord = 2;
+         schedule(2, poly, 4, NULL, 0, &pt, l, r, N);
+         CHECK(rms(l, 2000, 4 * S) > 1.4 * rms(base_l, 2000, 4 * S), "a chord in POLY: %g against %g", rms(l, 2000, 4 * S), rms(base_l, 2000, 4 * S));
+         schedule(2, n, 3, NULL, 0, &pt, l, r, N);
+         schedule(2, n, 3, NULL, 0, &(Pattern){1 << 0, .amp = 1 << 0, .note = {{0, 60}}, .nnote = 1}, base_l, base_r, N);
+         CHECK(diff(l, base_l, 0, N) < 1e-7, "a chord out of POLY plays its note alone");
+      }
+      /* a trig of a state before version 11 is FILT and LFO: no AMP, so an earlier lock goes on (MIDI notes still end it) */
+      pt = (Pattern){1 << 0 | 1 << 8, {{0, AMP + 5, 0}}, 1};
+      schedule(2, hold, 3, key, 1, &pt, l, r, N);
+      CHECK(rms(l, 400, N) < 1e-6, "an old trig ended a lock: %g", rms(l, 400, N));
 
       /* a MIDI note ends a lock, unless the switch is off */
       {
@@ -1625,10 +1726,10 @@ int main(int argc, char **argv) {
       }
       /* a short length wraps: six steps, the lock on step 0 comes back at the seventh sixteenth */
       for (int len = 6; len <= 16; len += 10) {
-         pt = (Pattern){1 | 1 << 4, {{0, AMP + 5, 0}}, 1};
+         pt = (Pattern){1 | 1 << 4, {{0, AMP + 5, 0}}, 1, .amp = 1 | 1 << 4};
          pt.length = len;
          schedule(2, hold, 3, key, 1, &pt, l, r, N);
-         CHECK(rms(l, 4 * S + 800, 6 * S - 200) > 1e-3, "kit VOL after the trig on step 4");
+         CHECK(rms(l, 4 * S + 800, 6 * S - 200) > 1e-3, "kit VOL after the AMP trig on step 4");
          if (len == 6) CHECK(rms(l, 6 * S + 800, 10 * S - 200) < 1e-5, "length 6 wraps to the lock: %g", rms(l, 6 * S + 800, 10 * S - 200));
          else CHECK(rms(l, 6 * S + 800, 10 * S - 200) > 1e-3, "length 16 does not wrap yet");
       }
@@ -1850,6 +1951,23 @@ int main(int argc, char **argv) {
          in = state(p, far[k].version, 0, 0, ab, 2); in.pos = 0;
          memcpy(in.data + 8 + 8 * far[k].id, &far[k].v, 8);
          CHECK(!sq->load(p, &is), "version %d, parameter %d at %g", far[k].version, far[k].id, far[k].v);
+      }
+      /* version 11: AMP, NOTE OFF, trigless, pitches and chords round trip; a pitch or chord note over 127 but 255 (none) is refused */
+      {
+         const Pattern np = {1 << 3, .amp = 1 << 0 | 1 << 8, .off = 1 << 12, .none = 1 << 5, .note = {{0, 60}, {5, 64}, {8, 72}}, .nnote = 3,
+                             .chord = {{0, 64}, {0, 67}}, .nchord = 2, .length = 24, .speed = 2, .lock = {{8, AMP + 5, 9}}, .nlock = 1};
+         in = v11(p, &np); in.pos = 0; out.size = 0;
+         CHECK(in.data[7] == 11 && sq->load(p, &is) && sq->save(p, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "version 11 round trip: %d of %d bytes", (int)out.size, (int)in.size);
+         const Pattern pitched = {1 << 3, .note = {{3, 50}}, .nnote = 1};   /* old trigs, but a pitch: still version 11 */
+         in = v11(p, &pitched); in.pos = 0; out.size = 0;
+         CHECK(sq->load(p, &is) && sq->save(p, &os) && out.size == in.size && !memcmp(out.data, in.data, in.size), "old trigs with a pitch: %d of %d bytes", (int)out.size, (int)in.size);
+         const int at = 8 + 8 * NPARAM + 5;   /* A01's bytes */
+         static const struct { int off, v; } bad[] = {{42 + 1, 128}, {42 + 7, 254}, {42 + 64 + 3, 200}, {40, 1}, {41, 4}, {42 + 64 * 6 + 3, 0x80}};
+         for (int i = 0; i < 6; ++i) {
+            in = v11(p, &np); in.pos = 0;
+            in.data[at + bad[i].off] = (uint8_t)bad[i].v;
+            CHECK(!sq->load(p, &is), "bad version 11 state %d", i);
+         }
       }
       p->destroy(p);
    }

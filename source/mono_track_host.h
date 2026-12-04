@@ -333,6 +333,43 @@ static int mt_step_locks(uint8_t on[7], const int8_t lock[MT_LOCKS], int amp, in
    return n;
 }
 
+/* ---- a step's notes and trigs ---------------------------------------------------
+ * The step routine 0x234062 turns a step into messages and the clock routine 0x23901e sends them, in this order,
+ * to the note and controller handlers that MIDI in takes too (0x24c3fa, 0x24bb50):
+ * - a pitch with all three trigs: a note-on at velocity 100, after a note-off for every note the sequencer still
+ *   holds on the track, then in POLY the step's chord notes; a pitch that MIDI in holds is not sent in POLY (0x2bc018);
+ * - NOTE OFF: note-offs for the notes the sequencer holds, or with none held CC 99 0x7e: the AMP envelope's release;
+ * - a pitch with some or no trigs: the pitch alone (CC 99 0x70+t, only on a trigless step when there are no trigs);
+ * - some trigs, or trigs with no pitch: those trigs alone (CC 99 0x7f).
+ * The NOTE OFF CC shares the trigs' buffer, so a step with both sends only the release: the editor never makes one.
+ * held: the notes the sequencer holds, oldest first, updated. midi: the pitches MIDI in holds. Returns how many. */
+enum { MT_TRIG_AMP = 1, MT_TRIG_FILT = 2, MT_TRIG_LFO = 4, MT_TRIG_OFF = 8, MT_TRIG_NONE = 0x40 };
+enum { MT_MSG_ON, MT_MSG_OFF, MT_MSG_PITCH, MT_MSG_TRIGS, MT_MSG_RELEASE };
+enum { MT_CHORD = 5, MT_HELD = 1 + MT_CHORD };
+typedef struct { uint8_t kind, a; } MtMsg;
+static int mt_step_msgs(unsigned bits, int pitch, const uint8_t chord[MT_CHORD], int poly, const uint8_t midi[128],
+                        uint8_t held[MT_HELD], int *nheld, MtMsg out[4 * MT_HELD]) {
+   const unsigned trigs = bits & 7;
+   int n = 0, trig = -1, tone = -1;
+   const int on = pitch != 0xff && trigs == 7;
+   if (pitch == 0xff) { if (trigs) trig = (int)trigs; }
+   else if (!trigs) { if (bits & MT_TRIG_NONE) tone = pitch; }
+   else if (trigs != 7) { trig = (int)trigs; tone = pitch; }
+   const int off = (bits & MT_TRIG_OFF) && *nheld;
+   if ((bits & MT_TRIG_OFF) && !*nheld) trig = -2;
+   if (on) {
+      while (*nheld) out[n++] = (MtMsg){MT_MSG_OFF, held[--*nheld]};
+      if (!(poly && midi[pitch])) { held[(*nheld)++] = (uint8_t)pitch; out[n++] = (MtMsg){MT_MSG_ON, (uint8_t)pitch}; }
+      for (int i = 0; poly && i < MT_CHORD && chord[i] != 0xff; ++i)
+         if (!midi[chord[i]]) { held[(*nheld)++] = chord[i]; out[n++] = (MtMsg){MT_MSG_ON, chord[i]}; }
+   }
+   if (off) while (*nheld) out[n++] = (MtMsg){MT_MSG_OFF, held[--*nheld]};
+   if (tone >= 0) out[n++] = (MtMsg){MT_MSG_PITCH, (uint8_t)tone};
+   if (trig == -2) out[n++] = (MtMsg){MT_MSG_RELEASE, 0};
+   else if (trig >= 0) out[n++] = (MtMsg){MT_MSG_TRIGS, (uint8_t)trig};
+   return n;
+}
+
 /* One queued lock, as the frame routine applies it (0x2483e6): straight into the
  * word the DSP gets and the knob's target, with no slew. word: value << 16. */
 static void mt_host_lock(MtHost *h, int id, int32_t word) {

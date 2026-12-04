@@ -185,17 +185,42 @@ A scroll turns the knob (on its dial), slider or LEN under the pointer. Up, by a
 natural scrolling is set to. A tool that inverts the wheel by itself may turn it round.
 
 **Trigs** run on the host's transport, one per sixteenth note at 1X, and follow
-its position. Notes come only from MIDI: a trig plays no note. It restarts the
-filter envelope and the LFOs, and ends locks.
+its position. As on the unit, a step holds three trigs, AMP, FILTER and LFO, a
+pitch and a NOTE OFF, and plays them the way the unit's sequencer does: through
+the same note and controller handling as notes from MIDI, so POLY, its chords and
+PORT treat them alike.
+
+- **A pitch with all three trigs** is a note at velocity 100. It lasts until the
+  next one, or a NOTE OFF step: the sequencer sends the note-off of the note it
+  holds before the next note, so it never plays legato. HOLD and DEC usually end
+  the sound before that.
+- **Some of the trigs with a pitch** move the pitch without the missing ones: with
+  FILTER alone the oscillator goes to the new note under the sound already playing.
+- **Trigs with no pitch** (pitchless) restart what they name; the last pitch goes on.
+- **A trigless step with a pitch** moves the pitch alone.
+- **NOTE OFF** ends the note the sequencer holds, or, with none, releases the AMP
+  envelope.
+- **Locks end at an AMP trig**, as on the unit.
+- MIDI TRIGS (below) are the host's notes' alone; a step's trigs are its own.
+
+The editor shows each step's LED in the unit's colours with all three trigs
+selected: red for all three, green for some or none (a trigless step, or locks),
+yellow for NOTE OFF. A step's note shows under its key. Editing the three trigs on
+their own, chords and typing a note are still to come (ROADMAP 4.1/4.2 step 2).
+Patterns of 0.21 and older keep their trigs as FILTER and LFO, with no pitch:
+they sound as they did, but those trigs no longer end locks (MIDI notes still do,
+with NOTE ENDS on).
 
 | Do this | To get this |
 |---|---|
-| Click a trig | Toggle it |
+| Click a step | Place a trig on all three, with the last note played through MIDI (C4 before one), or take its trigs away |
+| Shift-click a step | Place a NOTE OFF, or take it away, as the unit's FUNCTION + TRIG |
+| Hold a step and play a note through MIDI | That note on the step, with all three trigs; several held steps take it together |
 | Press and hold it | See its locks without changing it |
 | Right-click or ctrl-click it | Latch the hold, so the mouse is free. Several can be held. Do it again to release, or press Esc to release all of them. Closing the window releases them too. |
 | Turn a knob while holding | Lock that value to the held steps. The stored value does not change. A drag or scroll belongs to the trigs held when it began: if they change, the rest of it does nothing, including a trackpad's momentum. |
 | Click a knob's dial while holding | Lock it at its value, or remove its lock. A click on its value does nothing, so a double-click there types the lock and leaves the lock as it was. |
-| **CPY** / **PST** under a selected trig | Copy the step's trig and all its locks, or replace this step with the copy. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
+| **CPY** / **PST** under a selected trig | Copy the step's trigs, its note, its chord and all its locks, or replace this step with the copy, as the unit's NOTE COPY. A trig is selected by a right-click latch or a held key. PST is gray until something is copied, and CPY is gray on an empty step. The copy lasts while the plug-in is loaded and is not saved with the project. |
 | **CLR LOCKS**, or the `D` key | Remove all locks from the held steps |
 | **REC**, or the `A` key | Live recording: see below. A press turns it on or off. Held down for longer than 0.25 s, it is on only until it is let go. |
 | **ERASE**, or the `S` key (held, while REC is on) | Take the trig and all the locks off every step the playhead comes to. |
@@ -320,9 +345,10 @@ bank 1/7 of BANK's (0.143). A pick in the grid from another bank sets BANK, then
 - Stopped, at a start and after a jump, the pattern changes at once either way. A change on the first sample a start plays, which
   is how hosts send automation at a start, is in before the first step.
 
-A project holds every pattern that has something in it: a trig, a lock, a length other than 16 or a speed other than 1X. Until a
-pattern other than A01 has something, or BANK, NUMBER or PATTERN CHANGE is moved, it is saved as older versions save it; after
-that it does not load in versions before 0.21.0. Older projects load into A01; one saved by 0.19.0 to 0.20.1 keeps its pattern,
+A project holds every pattern that has something in it: a trig, a pitch, a lock, a length other than 16 or a speed other than 1X.
+Until a pattern other than A01 has something, or BANK, NUMBER or PATTERN CHANGE is moved, it is saved as older versions save it;
+after that it does not load in versions before 0.21.0. Once a step has an AMP trig, a NOTE OFF, a pitch or a chord, the project
+(state version 11) loads only in 0.22.0 and later. Older projects load into A01; one saved by 0.19.0 to 0.20.1 keeps its pattern,
 whose single PATTERN parameter is now BANK and NUMBER. Automation drawn for that PATTERN now moves BANK.
 
 ## Signal flow
@@ -666,10 +692,12 @@ the module ASSIGN, but on no remote-control page.
   The unit's knobs turn without being held down; here a drag and a scroll both hold. The unit also has a limit of
   62 locked parameters in a pattern, and after a start it records on the step it last recorded on until the middle
   of the first step.
-- **The sequencer plays no notes.** Trigs and locks act on notes from MIDI. On
-  the unit a trig also plays its own note, and MIDI notes do not end locks (turn
-  NOTE ENDS off for that). Not included: step pitch, note-off trigs, separate
-  AMP/FILT/LFO trig tracks per step, swing, slide, page clear,
+- **The sequencer's notes** go through the plug-in's note handling as the unit's go through its own, but its MULTI TRIG
+  transpose and the KIT's scale for a pitch alone are not ported (both 0 here), nor KIT LEGATO and the TRIG TRACK settings.
+  A step with NOTE OFF and trigs together, which the unit can hold, sends only the release here; on the unit the release is
+  sent twice and the trigs not at all. A chord on a step with no pitch waits on the unit for the next note; here it is not
+  played. The editor makes neither. On the unit MIDI notes do not end locks (turn NOTE ENDS off for that). Not included:
+  swing, slide, page clear,
   rotating trigs, song mode's offset and length per row, the arpeggiator, MULTI
   TRIG transpose, and KIT ASSIGN's joystick tabs other than pitch bend (the
   vertical axis, MIRR, their second rows).
@@ -716,6 +744,9 @@ the module ASSIGN, but on no remote-control page.
 | Which page a longer length fills, and from where | the main OS's length setter | 160,000 lengths, 29,821 fills | 0 differ |
 | The page fill: trigs ORed in, locks copied | the main OS's page copy | 3,200 copies | 0 differ |
 | CPY and PST of a page (the plug-in's own code) | the main OS's TRACK PAGE COPY and its paste, on random patterns | 20,000 patterns, 40,000 copies, 80,104 pastes, 48,361 of them reaching past the length | 0 differ |
+| The same with each step's five trig masks, pitch and chord (0.22.0) | the same, with the step-note routine running | 12,000 patterns, 47,926 pastes | 0 differ |
+| A step's notes and trigs: every message the sequencer hands the note and controller handlers, in order, and the notes it holds, in mono and POLY with chords and pitches MIDI holds | the main OS's clock routine with its step routine, the same way, against the plug-in's own code | 2.4 M clocks, 400,000 steps, 605,000 messages | 0 differ |
+| Live recording with the five trig masks, trigless steps a turn makes included (0.22.0) | the main OS's clock routine, lock recorder and eraser, with the plug-in's own code | 1.2 M clocks, 299,433 turns | 0 differ |
 | KIT ASSIGN's VEL and KEY rows: the setter, the note-on's controllers, the undo and the apply each frame | the main OS's own code in a 68020 emulator | 400,000 frames, 8,105 row edits, 19,952 notes | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 | FM+ DYN's 1FRQ and 2FRQ texts | the main OS's display strings | 256 values | 0 differ |
@@ -743,7 +774,7 @@ the module ASSIGN, but on no remote-control page.
 - Bitwig gives a plug-in no way to turn its automation smoothing off (CLAP has no such flag; BANK and NUMBER are stepped, the
   only hint there is). With CHANGE at AT END, automation that changes on the bar line is a pattern late, as the unit is: put the
   change a little before it, or use NOW.
-- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. LEVEL's default of 127 (0.21.1) was. Typing needs the host to pass keys to the
+- The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. LEVEL's default of 127 (0.21.1) was. The steps' notes and trigs (0.22.0) were tried there too. With KEYBOARD CAPTURE on, the editor takes `QWERTYUI` and `12345678`, so Bitwig's typing keyboard cannot play its black keys (nor `A S D`, REC, ERASE and CLR LOCKS) into a held step; turn capture off for that. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
   velocity curve (VELOCITY CURVE in the global settings) comes before them.
@@ -792,7 +823,9 @@ sleeps and no check depends on how busy the machine is. `gui_test "build/Mono Tr
 `test_core` needs no firmware. `clap_test` loads the bundle and checks its
 pages, parameters, state (including states saved by 0.1.0, 0.2.0 and 0.4, which load as 16 steps at 1X, and
 0.5, which load KIT ASSIGN as a cleared kit, and by 0.6 to 0.8.3, which hold no window size), each section's effect on the sound, velocity and key through KIT ASSIGN, POLY, the MIDI TRIG switches, trigs and locks,
-and the patterns: BANK's, NUMBER's and CHANGE's texts, the states that hold them (0.19.0's PATTERN split into BANK and NUMBER) and the bad ones
+the steps' notes (a note from a step, an octave by the next, NOTE OFF, a pitchless AMP trig, a trigless step's pitch, MIDI TRIGS left
+alone, stop, POLY's chords and note-offs, an old trig's FILTER and LFO), version 11 states and the bad ones refused, and the patterns:
+BANK's, NUMBER's and CHANGE's texts, the states that hold them (0.19.0's PATTERN split into BANK and NUMBER) and the bad ones
 refused, a change at the end, taken back, at once, by either parameter and both, in the block of the end, by modulation, at a start, a jump
 and a stop, and the next pattern's length and speed.
 It also checks that every value's text, typed back, reads the same: on all fifteen
@@ -803,7 +836,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor, and shows and edits the pattern BANK and NUMBER name, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys, the grid staying open, and sets CHANGE there. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
+opens every machine's editor, and shows and edits the pattern BANK and NUMBER name, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys, the grid staying open, and sets CHANGE there. It places a step's trigs with the last note, a NOTE OFF with Shift, a held step's note from MIDI, and checks the LEDs' colours and the note under the key. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and
