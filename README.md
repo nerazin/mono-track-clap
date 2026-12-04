@@ -84,7 +84,7 @@ the same track as on the instruments.
 
 The top row is the unit's data pages: SYN, AMP, FILT, EFX and LFO1-3. The SYN page is titled
 with the machine's name, as the unit's OS names it, and an icon. The right
-column holds the track's settings, including KIT ASSIGN's VEL and KEY SETUP and PATTERN, and the bottom row 16 trigs: one page of the
+column holds the track's settings, including KIT ASSIGN's VEL and KEY SETUP and the pattern grid, and the bottom row 16 trigs: one page of the
 pattern. Pressing an
 LFO tab and sliding across the others switches to each one under the pointer.
 The top-left corner shows, faintly, the name, the version and the commit the
@@ -291,32 +291,39 @@ Each instance has 128 patterns, A01 to H16, as the unit's eight banks of sixteen
 and SPEED. The kit, every knob, is the instance's own and stays as it is when the pattern changes. The editor shows and edits the
 pattern playing.
 
-**PATTERN** picks the pattern. In the editor its button, in the right column, reads the pattern playing, and `A01 → A05` while a
-change waits. A click opens a grid of all 128, banks A to H down and 1 to 16 across, where VEL and KEY SETUP open:
+**PATTERN BANK** (A to H) and **PATTERN NUMBER** (1 to 16) pick the pattern: C05 is BANK C and NUMBER 5. They are two
+parameters so that automation draws each in a few steps. In the editor the PATTERN button, in the right column, reads the
+pattern playing, and `A01 → A05` while a change waits. A click opens a grid of all 128, banks A to H down and 1 to 16 across,
+where VEL and KEY SETUP open:
 - the pattern playing is lit, the one waiting is outlined and pulses, and those with something in them are filled;
-- a click on one picks it, as setting PATTERN does, and closes the grid;
-- a right-click or ctrl-click, or the arrow keys, move the blue frame, and Return picks the pattern in it;
+- a click on one picks it, as setting BANK and NUMBER does, and moves the blue frame there; the grid stays open, so the next one
+  can be tried at once;
+- a right-click or ctrl-click, or the arrow keys, move the frame, and Return picks the pattern in it;
 - CPY copies the framed pattern and PST replaces the framed one with it: trigs, locks, LEN and SPEED, one undo step. An empty
   pattern has nothing to copy;
-- Esc, the × or the PATTERN button close it.
+- CHANGE, at the bottom right, is PATTERN CHANGE: AT END or NOW, the one in use lit;
+- Esc, the ×, a click outside it or the PATTERN button close it.
 
-PATTERN is also in the host's device panel and on the TRACK remote-control page, for automation and modulators.
-**PATTERN AT ONCE** says when a new one starts:
+BANK and NUMBER are also in the host's device panel and on the TRACK remote-control page, for automation and modulators. A
+modulator's amount is shown by the host as a share of the parameter's range: one pattern up is 1/15 of NUMBER's (0.067), one
+bank 1/7 of BANK's (0.143). A pick in the grid from another bank sets BANK, then NUMBER.
+**PATTERN CHANGE** says when a new one starts:
 
-- **Off** (the default), as on the unit: while the host plays, the change waits until the pattern playing has played to its end.
+- **AT END** (the default), as on the unit: while the host plays, the change waits until the pattern playing has played to its end.
   The new one then starts on its step 1, with its own length and speed. The unit's step counter passes the end one MIDI clock
   (a 96th note) before the next bar's first step, so the change must come before that. Automation set on the bar line where the
   old pattern ends comes one time round too late; set it anywhere in the pattern before. Asking for the playing pattern again
   takes a waiting change back.
-- **On**: the pattern changes now. It is placed where it would be had it played from the start of the song, as after a jump of the
+- **NOW**: the pattern changes now. It is placed where it would be had it played from the start of the song, as after a jump of the
   host's playhead. In a step's first MIDI clock that step plays from the new pattern; later in the step, the next step does.
   Automation on a bar line works as drawn.
 - Stopped, at a start and after a jump, the pattern changes at once either way. A change on the first sample a start plays, which
   is how hosts send automation at a start, is in before the first step.
 
 A project holds every pattern that has something in it: a trig, a lock, a length other than 16 or a speed other than 1X. Until a
-pattern other than A01 has something, or PATTERN or PATTERN AT ONCE is moved, it is saved as older versions save it; after that it
-does not load in versions before 0.19.0. Older projects load into A01.
+pattern other than A01 has something, or BANK, NUMBER or PATTERN CHANGE is moved, it is saved as older versions save it; after
+that it does not load in versions before 0.21.0. Older projects load into A01; one saved by 0.19.0 to 0.20.1 keeps its pattern,
+whose single PATTERN parameter is now BANK and NUMBER. Automation drawn for that PATTERN now moves BANK.
 
 ## Signal flow
 
@@ -351,7 +358,7 @@ the track's own settings. All knobs can be automated and modulated.
 | **FILT** | BASE WDTH HPQ LPQ ATK DEC BOFS WOFS |
 | **EFX** | EQF EQG SRR DTIM DSND DFB DBAS DWID |
 | **LFO1, LFO2, LFO3** | PAGE DEST TRIG WAVE MULT SPD INTL DPTH |
-| **TRACK** | LEVEL, LP KEY, HP KEY, BEND, MASTER TUNE, POLY, PATTERN, PATTERN AT ONCE |
+| **TRACK** | LEVEL, LP KEY, HP KEY, BEND, MASTER TUNE, POLY, PATTERN BANK, PATTERN NUMBER |
 
 SYN by machine:
 
@@ -670,7 +677,7 @@ the module ASSIGN, but on no remote-control page.
   pressed. Here the step follows the host's song position, counted from the
   start of the song.
 - **Patterns** hold the sequence only. On the unit each pattern names a kit, loaded when it starts; here the kit stays. There is no
-  chaining and no song mode, and no program change in or out. PATTERN AT ONCE is the plug-in's own. On the unit a LEN set while a
+  chaining and no song mode, and no program change in or out. PATTERN CHANGE's NOW is the plug-in's own. On the unit a LEN set while a
   change waits becomes the next pattern's length too (the length setter writes the end the next pattern takes); here each
   pattern keeps its own. The unit's pattern copy takes the kit and the pitches too; here a pattern has neither.
 - **Removing a trig keeps its locks** (the step turns green), where the unit
@@ -729,9 +736,13 @@ the module ASSIGN, but on no remote-control page.
 - The plug-in's own page fill (the editor's LEN and page buttons) is checked by
   the editor test, not against the firmware. The firmware checks cover the rule
   it follows and what a fill copies.
-- The patterns were tried in Bitwig by moving PATTERN: stopped, while playing with PATTERN AT ONCE off and on, and with a stop and
-  a jump while a change waited, the editor following each time. The editor's grid (0.20.0) was tried by hand there too, and so were knobs that turn only on their dial (0.20.1).
-  A project saved with several patterns, and PATTERN's automation and modulation there, were not tried.
+- The patterns were tried in Bitwig by moving the single PATTERN of 0.19.0: stopped, while playing with AT ONCE off and on, and with
+  a stop and a jump while a change waited, the editor following each time. The editor's grid (0.20.0) was tried by hand there too,
+  and so were knobs that turn only on their dial (0.20.1). In 0.21.0 PATTERN NUMBER was tried there by automation; BANK, CHANGE
+  in the grid and the grid staying open were not reported on, nor a project saved with several patterns.
+- Bitwig gives a plug-in no way to turn its automation smoothing off (CLAP has no such flag; BANK and NUMBER are stepped, the
+  only hint there is). With CHANGE at AT END, automation that changes on the bar line is a pattern late, as the unit is: put the
+  change a little before it, or use NOW.
 - The FX plug-ins, the 64-step pattern, the VEL SETUP window, KEYBOARD CAPTURE on by default, the saved and default window sizes, the machine titles, Esc and the dot at a locked knob's stored value have not been tried by hand in Bitwig yet. Typing needs the host to pass keys to the
   plug-in's window; the editor test types through AppKit's own field editor.
 - Velocity and key were not compared with the unit's own keyboard, whose
@@ -781,8 +792,9 @@ sleeps and no check depends on how busy the machine is. `gui_test "build/Mono Tr
 `test_core` needs no firmware. `clap_test` loads the bundle and checks its
 pages, parameters, state (including states saved by 0.1.0, 0.2.0 and 0.4, which load as 16 steps at 1X, and
 0.5, which load KIT ASSIGN as a cleared kit, and by 0.6 to 0.8.3, which hold no window size), each section's effect on the sound, velocity and key through KIT ASSIGN, POLY, the MIDI TRIG switches, trigs and locks,
-and the patterns: PATTERN's texts, the states that hold them and the bad ones refused, a change at the end, taken back, at once, by
-modulation, at a start, a jump and a stop, and the next pattern's length and speed.
+and the patterns: BANK's, NUMBER's and CHANGE's texts, the states that hold them (0.19.0's PATTERN split into BANK and NUMBER) and the bad ones
+refused, a change at the end, taken back, at once, by either parameter and both, in the block of the end, by modulation, at a start, a jump
+and a stop, and the next pattern's length and speed.
 It also checks that every value's text, typed back, reads the same: on all fifteen
 machines, every parameter at 2,033 values, DEST under every PAGE; each machine's state
 round trip; and the effects: their ports, defaults and latency, that each passes its input
@@ -791,7 +803,7 @@ sidechain and POLY; that a new effect's key tracking changes nothing before the 
 before 0.15.0 starts on C4. `gui_test` opens the
 editor off-screen and drives it with mouse and key events, typed values included, drags its window by every edge and corner
 in the order in which Bitwig asks for and sets sizes, with ⌥ and ⇧ too, opens the size menu (a stand-in for the real one) and picks every line of it (in a temporary home folder), presses Esc through the application's event path and A, S and D through the window's, checks what shows where the keys go, and
-opens every machine's editor, and shows and edits the pattern PATTERN names, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
+opens every machine's editor, and shows and edits the pattern BANK and NUMBER name, and the next one at the end, and picks, copies and pastes patterns in the grid by the mouse and the keys, the grid staying open, and sets CHANGE there. It also takes the fonts away and checks that a skipped text is drawn again, and drags each LFO's pin onto every knob, takes it by right-click and ctrl-click, checks that a right-click asks for the window's focus, copies every page onto every other, records with every control that can, checks that a scroll records as a drag does and turns the same way with natural scrolling on and off, drags and scrolls on every knob's name and value line and just above and below its dial and requires no change, and turns each by its dial's top and bottom rows,
 and reads and types the LFO cycles, DTIM's echo and the values in real units, of which every line must fit, and hides them all, with the settings file as it is, changed by someone else, unreadable and unwritable. `clap_test` checks
 those texts against the tables above, typed ones, refused ones, and what the host hears. `test_core` also checks the rules they rest on: at every SPD and
 MULT, at six tempos, the LFO's phase moves by SPD × MULT / 512 cycles a beat; and at every half of DTIM, at 60, 120 and

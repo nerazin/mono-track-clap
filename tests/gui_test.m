@@ -95,7 +95,7 @@
 #include "../source/mono_track_ui.h"
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
-enum { PAT = 8 + 8 * P_PATTERN, LOCKS = PAT + 10, WIDTH = LOCKS + UI_STEPS * UI_LOCKS, STATE = WIDTH + 2 };
+enum { PAT = 8 + 8 * P_BANK, LOCKS = PAT + 10, WIDTH = LOCKS + UI_STEPS * UI_LOCKS, STATE = WIDTH + 2 };
 
 static int flushes, begins, ends, values;
 static void host_flush(const clap_host_params_t *x);
@@ -209,7 +209,7 @@ static uint32_t no_size(const clap_input_events_t *e) { (void)e; return 0; }
 static const clap_event_header_t *no_get(const clap_input_events_t *e, uint32_t i) { (void)e; (void)i; return NULL; }
 static const clap_input_events_t none = {NULL, no_size, no_get};
 
-typedef struct { uint8_t d[4 * STATE]; uint64_t n, pos; } Buf;   /* a version 9 state with up to four patterns */
+typedef struct { uint8_t d[4 * STATE]; uint64_t n, pos; } Buf;   /* a version 10 state with up to four patterns */
 static int64_t w(const clap_ostream_t *s, const void *p, uint64_t n) { Buf *b = s->ctx; if (n > sizeof b->d - b->n) return -1; memcpy(b->d + b->n, p, n); b->n += n; return (int64_t)n; }
 static int64_t r(const clap_istream_t *s, void *p, uint64_t n) { Buf *b = s->ctx; if (n > b->n - b->pos) n = b->n - b->pos; memcpy(p, b->d + b->pos, n); b->pos += n; return (int64_t)n; }
 
@@ -302,7 +302,7 @@ static Buf save(void) {
    Buf b;
    memset(&b, 0, sizeof b);
    clap_ostream_t os = {&b, w};
-   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 9), "save");   /* 8: KEYBOARD CAPTURE kept off; 9: patterns */
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 10), "save");   /* 8: KEYBOARD CAPTURE kept off; 10: patterns */
    return b;
 }
 static Buf made;
@@ -4308,7 +4308,7 @@ int main(int argc, char **argv) {
    }
 
    if (part("patterns")) {
-   /* the editor shows and edits the pattern playing; stopped, PATTERN changes it at once */
+   /* the editor shows and edits the pattern playing; stopped, BANK and NUMBER change it at once */
    {
       P = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
       CHECK(P && P->init(P), "create for the patterns");
@@ -4323,29 +4323,31 @@ int main(int argc, char **argv) {
       flush();
       pump();
       MtUi *ui = ui_of();
+      void (^pick)(int) = ^(int k) { setp(P_BANK, k / 16); setp(P_NUMBER, k % 16); };
+      int (^asked)(void) = ^int { return (int)(16 * val(P_BANK) + val(P_NUMBER)); };
       const int steps0 = undoSteps;
       click(padx(2), PADY);
       CHECK(ui->cur == 0 && atomic_load(&ui->pat[0].trig) == 1 << 2 && undoSteps == steps0 + 1, "a trig in A01");
       ndirty = 0;
-      setp(P_PATTERN, 17);
+      pick(16);
       pump();
-      CHECK(ui->cur == 17 && redrawn(padx(2), PADY), "B02 shown, step 3 redrawn");
+      CHECK(ui->cur == 16 && redrawn(padx(2), PADY), "B01 shown, step 3 redrawn");
       click(padx(5), PADY);
       right(padx(5), PADY);
       drag(kx(1, 5), ky(5), -30);
       right(padx(5), PADY);
-      CHECK(atomic_load(&ui->pat[17].trig) == 1 << 5 && heard(5, P_AMP + 5) > 64 && atomic_load(&ui->pat[0].trig) == 1 << 2
-            && atomic_load(&ui->pat[0].lock[5][P_AMP + 5]) == -1, "B02's own trig and lock");
+      CHECK(atomic_load(&ui->pat[16].trig) == 1 << 5 && heard(5, P_AMP + 5) > 64 && atomic_load(&ui->pat[0].trig) == 1 << 2
+            && atomic_load(&ui->pat[0].lock[5][P_AMP + 5]) == -1, "B01's own trig and lock");
       ndirty = 0;
-      setp(P_PATTERN, 0);
+      pick(0);
       pump();
       CHECK(ui->cur == 0 && redrawn(padx(5), PADY) && heard(5, P_AMP + 5) == -1, "A01 again");
-      /* both in the state, as version 9; a new instance shows the pattern PATTERN names */
+      /* both in the state, as version 10; a new instance shows the pattern BANK and NUMBER name */
       Buf b;
       memset(&b, 0, sizeof b);
       clap_ostream_t os = {&b, w};
-      setp(P_PATTERN, 17);
-      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.d[7] == 9 && b.n == 8 + 8 * NPARAM + 4 + 2 * (1 + 10 + UI_STEPS * UI_LOCKS),
+      pick(17);
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && b.d[7] == 10 && b.n == 8 + 8 * NPARAM + 4 + 2 * (1 + 10 + UI_STEPS * UI_LOCKS),
             "two patterns saved: version %d, %d bytes", b.d[7], (int)b.n);
       const clap_plugin_t *q = f->create_plugin(f, &host, "works.reconstruction.monotrack.fmstat");
       clap_istream_t is = {&b, r};
@@ -4355,27 +4357,29 @@ int main(int argc, char **argv) {
       clap_ostream_t oc = {&c, w};
       CHECK(((const clap_plugin_state_t *)q->get_extension(q, CLAP_EXT_STATE))->save(q, &oc) && c.n == b.n && !memcmp(c.d, b.d, b.n), "the same again");
       q->destroy(q);
-      setp(P_PATTERN, 0);
+      pick(0);
       pump();
       b.pos = 0;
-      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is) && ui->cur == 17, "a load shows its PATTERN: %d", ui->cur);
+      CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &is) && ui->cur == 17 && asked() == 17, "a load shows its pattern: %d", ui->cur);
+      pick(16);   /* B02 to B01 by NUMBER; the changes below are BANK's, one event each */
+      CHECK(ui->cur == 16, "stopped: B01 at once");
       /* playing: a change waits for the end, which the editor then shows; a stop shows a waiting one at once */
       CHECK(P->activate(P, 44100, 1, 512) && P->start_processing(P), "activate");
       double beat = 0;
       for (; beat < 1; beat += 256 / 22050.0) process(NULL, beat, true);
-      const clap_event_param_value_t to0 = {{sizeof to0, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, P_PATTERN, NULL, -1, -1, -1, -1, 0};
+      const clap_event_param_value_t to0 = {{sizeof to0, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, P_BANK, NULL, -1, -1, -1, -1, 0};
       process(&to0.header, beat, true);
       for (beat += 256 / 22050.0; beat < 3.9; beat += 256 / 22050.0) process(NULL, beat, true);
-      CHECK(ui->cur == 17, "B02 plays to its end");
+      CHECK(ui->cur == 16, "B01 plays to its end");
       for (; beat < 4.1; beat += 256 / 22050.0) process(NULL, beat, true);
       CHECK(ui->cur == 0, "then A01 plays and is shown: %d", ui->cur);
-      const clap_event_param_value_t to17 = {{sizeof to17, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, P_PATTERN, NULL, -1, -1, -1, -1, 17};
-      process(&to17.header, beat, true);
-      CHECK(ui->cur == 0, "B02 waits");
+      const clap_event_param_value_t to16 = {{sizeof to16, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, P_BANK, NULL, -1, -1, -1, -1, 1};
+      process(&to16.header, beat, true);
+      CHECK(ui->cur == 0, "B01 waits");
       process(NULL, beat, false);
-      CHECK(ui->cur == 17, "a stop: B02 at once");
-      /* the grid: PATTERN's button opens it on the pattern playing. A click picks one, a right-click, a ctrl-click and the arrows
-       * move where CPY and PST act, and Return picks that one. */
+      CHECK(ui->cur == 16, "a stop: B01 at once");
+      /* the grid: PATTERN's button opens it on the pattern playing. A click picks one and the grid stays (the user, 2026-12-04);
+       * a right-click, a ctrl-click and the arrows move where CPY and PST act, and Return picks that one. */
       int (^setup)(void) = ^int { return [[V valueForKey:@"_setup"] intValue]; };
       int (^cursor)(void) = ^int { return [[V valueForKey:@"_cursor"] intValue]; };
       const uint64_t *has = (const uint64_t *)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_has")));
@@ -4389,10 +4393,10 @@ int main(int argc, char **argv) {
          pump();
       };
       click(1288, PATTERN_Y);
-      CHECK(setup() == 2 && cursor() == 17, "PATTERN opens the grid on B02: window %d, cursor %d", setup(), cursor());
-      CHECK(has[0] == (1ull | 1ull << 17) && !has[1], "A01 and B02 have something: %llx %llx", has[0], has[1]);
+      CHECK(setup() == 2 && cursor() == 16, "PATTERN opens the grid on B01: window %d, cursor %d", setup(), cursor());
+      CHECK(has[0] == (1ull | 1ull << 16) && !has[1], "A01 and B01 have something: %llx %llx", has[0], has[1]);
       right(cx(36), cy(36));
-      CHECK(cursor() == 36 && val(P_PATTERN) == 17 && setup() == 2, "a right-click moves the cursor: %d", cursor());
+      CHECK(cursor() == 36 && asked() == 16 && setup() == 2, "a right-click moves the cursor: %d", cursor());
       click(cpyX, bY);
       CHECK(!ui->pat_full, "an empty pattern was copied");
       key(123);
@@ -4403,7 +4407,7 @@ int main(int argc, char **argv) {
       CHECK(cursor() == 20, "Right, Down: %d", cursor());
       right(cx(0), cy(0));
       click(cpyX, bY);
-      CHECK(ui->pat_full && val(P_PATTERN) == 17, "A01 copied");
+      CHECK(ui->pat_full && asked() == 16, "A01 copied");
       right(cx(36), cy(36));
       const int steps1 = undoSteps;
       click(pstX, bY);
@@ -4412,22 +4416,54 @@ int main(int argc, char **argv) {
             "pasted into C05: %llx, %d steps, %s", (unsigned long long)atomic_load(&ui->pat[36].trig), undoSteps - steps1, undoName);
       later(0.3);
       pump();
-      CHECK(has[0] == (1ull | 1ull << 17 | 1ull << 36) && !has[1], "C05 marked: %llx", (unsigned long long)has[0]);
+      CHECK(has[0] == (1ull | 1ull << 16 | 1ull << 36) && !has[1], "C05 marked: %llx", (unsigned long long)has[0]);
       shot(dir, "35_patterns");
       mouse(NSEventTypeLeftMouseDown, cx(40), cy(40), NSEventModifierFlagControl, 1);
       mouse(NSEventTypeLeftMouseUp, cx(40), cy(40), NSEventModifierFlagControl, 1);
       pump();
-      CHECK(cursor() == 40 && setup() == 2 && val(P_PATTERN) == 17, "a ctrl-click moves the cursor: %d", cursor());
+      CHECK(cursor() == 40 && setup() == 2 && asked() == 16, "a ctrl-click moves the cursor: %d", cursor());
       flush(); begins = ends = values = 0;
       key(36);
       flush();
-      CHECK(setup() == -1 && val(P_PATTERN) == 40 && ui->cur == 40 && begins == 1 && ends == 1, "Return picks C09: window %d, PATTERN %g, playing %d, %d %d",
-            setup(), val(P_PATTERN), ui->cur, begins, ends);
-      click(1288, PATTERN_Y);
+      CHECK(setup() == 2 && asked() == 40 && ui->cur == 40 && begins == 2 && ends == 2, "Return picks C09: window %d, pattern %d, playing %d, %d %d",
+            setup(), asked(), ui->cur, begins, ends);
+      flush(); begins = ends = 0;
       click(cx(36), cy(36));
       flush();
-      CHECK(setup() == -1 && val(P_PATTERN) == 36 && ui->cur == 36, "a click picks C05: %g %d", val(P_PATTERN), ui->cur);
-      click(1288, PATTERN_Y);
+      CHECK(setup() == 2 && cursor() == 36 && asked() == 36 && ui->cur == 36 && begins == 1 && ends == 1, "a click picks C05, NUMBER alone: window %d, %d %d, %d gestures",
+            setup(), asked(), ui->cur, begins);
+      click(cx(36), cy(36));
+      flush();
+      CHECK(setup() == 2 && begins == 1, "C05 again: nothing set");
+      click(cx(0), cy(0));
+      flush();
+      CHECK(setup() == 2 && cursor() == 0 && asked() == 0 && ui->cur == 0, "a second pick, the grid still open: %d", asked());
+      /* PATTERN CHANGE beside them: AT END and NOW, the one in use lit; its name presses nothing; a host's change redraws it */
+      const CGFloat endX = 1214 - 106 + 27, nowX = 1214 - 48 + 20, nameX = 1214 - 172 + 40;
+      const uint64_t atEnd = rectHash(NSMakeRect(1214 - 106, bY - 9, 98, 18));
+      click(nowX, bY);
+      flush();
+      const uint64_t atNow = rectHash(NSMakeRect(1214 - 106, bY - 9, 98, 18));
+      const NSRect endBox = NSMakeRect(1214 - 106 + 4, bY - 7, 46, 14), nowBox = NSMakeRect(1214 - 48 + 4, bY - 7, 32, 14);   /* inside each */
+      BOOL (^lit)(NSRect, NSRect) = ^BOOL(NSRect on, NSRect off) {   /* filled: three times as many bright points for its size as the other's text */
+         return brightIn(on) * off.size.width > 3 * brightIn(off) * on.size.width;
+      };
+      CHECK(val(P_PAT_NOW) == 1 && atNow != atEnd && setup() == 2 && lit(nowBox, endBox),
+            "NOW: %g, lit %d, %d", val(P_PAT_NOW), brightIn(nowBox), brightIn(endBox));
+      click(nameX, bY);
+      CHECK(val(P_PAT_NOW) == 1 && setup() == 2, "CHANGE's name pressed something: %g", val(P_PAT_NOW));
+      click(endX, bY);
+      flush();
+      CHECK(val(P_PAT_NOW) == 0 && rectHash(NSMakeRect(1214 - 106, bY - 9, 98, 18)) == atEnd && lit(endBox, nowBox),
+            "AT END: %g, lit %d, %d", val(P_PAT_NOW), brightIn(endBox), brightIn(nowBox));
+      ndirty = 0;
+      setp(P_PAT_NOW, 1);
+      pump();
+      CHECK(redrawn(nowX, bY) && redrawn(endX, bY) && rectHash(NSMakeRect(1214 - 106, bY - 9, 98, 18)) == atNow, "the host's NOW is drawn");
+      setp(P_PAT_NOW, 0);
+      pump();
+      pick(32);   /* C01: BANK's event below asks for A01 */
+      flush();
       key(53);
       CHECK(setup() == -1, "Esc closes the grid");
       click(1288, PATTERN_Y);
@@ -4436,7 +4472,7 @@ int main(int argc, char **argv) {
       /* while a change waits, the button says so */
       for (beat = 0; beat < 0.5; beat += 256 / 22050.0) process(NULL, beat, true);
       process(&to0.header, beat, true);
-      CHECK(ui->cur == 36 && ui->next == 0, "A01 waits: %d %d", ui->cur, ui->next);
+      CHECK(ui->cur == 32 && ui->next == 0, "A01 waits: %d %d", ui->cur, ui->next);
       {
          static char seen[64];
          seen[0] = 0;
@@ -4448,7 +4484,7 @@ int main(int argc, char **argv) {
          }));
          rectHash(NSMakeRect(1224, PATTERN_Y - 29, 128, 44));
          method_setImplementation(m, was);
-         CHECK(!strcmp(seen, "C05 → A01"), "PATTERN's button: '%s'", seen);
+         CHECK(!strcmp(seen, "C01 → A01"), "PATTERN's button: '%s'", seen);
       }
       shot(dir, "36_waiting");
       process(NULL, beat, false);

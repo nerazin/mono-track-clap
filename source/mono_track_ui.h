@@ -11,7 +11,8 @@ enum {
    P_SYN = 0, P_AMP = 8, P_FILT = 16, P_EFX = 24, P_DTIM = 27, P_LFO = 32, P_LEVEL = 56,
    P_LPKEY, P_HPKEY, P_BEND, P_MTUNE, P_POLY, P_TRIG_SYN, P_TRIG_FILT, P_TRIG_LFO, P_LOCK_END,
    P_ASSIGN,             /* KIT ASSIGN: VEL rows 1 and 2, then KEY rows 1 and 2, each PAGE DEST ADD */
-   P_PATTERN = P_ASSIGN + 12, P_PAT_NOW, NPARAM   /* the pattern asked for, A01-H16, and whether it changes at once */
+   P_BANK = P_ASSIGN + 12, P_PAT_NOW, P_NUMBER, NPARAM   /* the pattern asked for, 16 x BANK (A-H) + NUMBER (1-16), and PATTERN CHANGE:
+                                                          * at its end (0) or now (1); 78 was PATTERN, A01-H16, before 0.21.0 */
 };
 enum { UI_STEPS = 64, UI_PAGE = 16, UI_LOCKS = 56, UI_VOICES = 6, UI_PATTERNS = 128 };
 

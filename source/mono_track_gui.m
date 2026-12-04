@@ -35,9 +35,9 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoTrackEditorView_0_20_1
+#define MTEditorView MonoTrackEditorView_0_21_0
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7 };
 static const CGFloat kCellW = 28, kCellH = 22;   /* the grid's cells */
@@ -419,6 +419,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_GRID id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 8, pw.origin.y + 38, 22 + 16 * kCellW, 8 * kCellH) label:NULL];
    [self add:C_GCOPY id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 32, NSMaxY(pw) - 30, 30, 18) label:"CPY"];
    [self add:C_GPASTE id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 66, NSMaxY(pw) - 30, 30, 18) label:"PST"];
+   [self add:C_PCHANGE id:0 section:S_PAT rect:NSMakeRect(NSMaxX(pw) - 106, NSMaxY(pw) - 30, 54, 18) label:"AT END"];   /* PATTERN CHANGE, named beside them */
+   [self add:C_PCHANGE id:1 section:S_PAT rect:NSMakeRect(NSMaxX(pw) - 48, NSMaxY(pw) - 30, 40, 18) label:"NOW"];
    const NSRect key = [self setupRect:1];
    [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 70, 64, 44) label:"HPF"];
    [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 174, 64, 44) label:"LPF"];
@@ -535,6 +537,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    drawText(_setup == 2 ? "PATTERN" : _setup ? "KEY SETUP" : "VEL SETUP", NSMakeRect(w.origin.x + 12, w.origin.y + 8, 140, 15), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
    [C(LINE, 1) setFill];
    NSRectFill(NSMakeRect(w.origin.x + 1, w.origin.y + 29, w.size.width - 2, 1));
+   if (_setup == 2) drawText("CHANGE", NSMakeRect(NSMaxX(w) - 172, NSMaxY(w) - 27, 60, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentRight);
    for (int i = 0; i < _n; ++i)
       if (_c[i].section == S_VEL + _setup) [self drawCtl:i context:g];
 }
@@ -554,6 +557,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: [self drawCopyButton:c index:i]; break;
       case C_PATTERN: [self drawPatternButton:c]; break;
       case C_GRID: [self drawGrid:c]; break;
+      case C_PCHANGE: [self drawChange:c]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
       case C_REC: case C_ERASE: [self drawRec:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
@@ -635,10 +639,21 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _cursor = k;
    [self tick:nil];
 }
-/* PATTERN set, one host gesture: stopped it plays at once, else as PATTERN AT ONCE says. */
+/* BANK and NUMBER set: stopped it plays at once, else as PATTERN CHANGE says. The frame goes there too, so CPY copies what was picked.
+ * The grid stays open, so the next can be tried at once. Only what differs is set: within a bank no other pattern is asked for
+ * on the way. shortcut: across banks the audio thread may see the new bank with the old number for one block; set both at once
+ * if that is ever heard. */
 - (void)pickPattern:(int)k {
-   [self showSetup:-1];
-   mt_ui_set(_p, P_PATTERN, k);
+   [self moveCursor:k];
+   if ([self base:P_BANK] != k / 16) mt_ui_set(_p, P_BANK, k / 16);
+   if ([self base:P_NUMBER] != k % 16) mt_ui_set(_p, P_NUMBER, k % 16);
+}
+- (void)drawChange:(const Ctl *)c {
+   const BOOL on = ([self base:P_PAT_NOW] >= 0.5) == (c->id == 1);
+   if (on) fillRound(c->r, 3, C(VALUE, 1));
+   else strokeRound(c->r, 3, 1, C(TEXT, 0.9));
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + c->r.size.height / 2 - 6, c->r.size.width, 13), 9, NSFontWeightSemibold,
+            on ? C(DARK, 1) : C(TEXT, 1), NSTextAlignmentCenter);
 }
 
 - (void)drawTitle:(const Ctl *)c {
@@ -1470,6 +1485,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_KEEP: return mix(h, [self keepable]);
    case C_SETUP: return mix(h, _setup == c->id);
    case C_PATTERN: return mix(mix(mix(h, _setup == 2), [self patNow]), [self patNext]);
+   case C_PCHANGE: return mix(h, [self base:P_PAT_NOW] >= 0.5);
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -2003,11 +2019,12 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_SETUP: [self showSetup:_setup == c->id ? -1 : c->id]; break;
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
    case C_CLOSE: [self showSetup:-1]; break;
+   case C_PCHANGE: mt_ui_set(_p, P_PAT_NOW, c->id); break;
    case C_GRID: {   /* a click picks one; ctrl-click, as right-click, only puts CPY and PST there */
       const int k = [self cellAt:pt];
       if (k < 0) break;
       if (e.modifierFlags & NSEventModifierFlagControl) [self moveCursor:k];
-      else { [self pickPattern:k]; return; }
+      else [self pickPattern:k];
       break;
    }
    case C_GCOPY: case C_GPASTE:

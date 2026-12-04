@@ -89,7 +89,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef FX
 };
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
-   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.20.1", \
+   .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = "0.21.0", \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
                            : "A whole Monomachine track: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code", .features = features[m] }
 static const clap_plugin_descriptor_t descriptors[MT_MACHINES] = {
@@ -111,17 +111,18 @@ static double def_of(int m, int id) {
    if (MT_FX(m) && (id == P_AMP + W_DEC || id == P_AMP + W_REL)) return 127;   /* an effect: the envelope held open */
    if (id < P_LFO) return knob_def[id / 8 - 1][id % 8];
    if (id < P_LEVEL) return lfo_def[(id - P_LFO) % 8];
-   if (id >= P_PATTERN) return 0;
+   if (id >= P_BANK) return 0;
    if (id >= P_ASSIGN) return assign_def[id - P_ASSIGN];
    return id == P_LEVEL ? 100 : id == P_MTUNE ? 440 : id == P_POLY ? 0 : 1;
 }
 static bool is_switch(int id) { return id == P_LPKEY || id == P_HPKEY || (id >= P_POLY && id < P_ASSIGN) || id == P_PAT_NOW; }
-static bool is_assign(int id) { return id >= P_ASSIGN && id < P_PATTERN; }
+static bool is_assign(int id) { return id >= P_ASSIGN && id < P_BANK; }
+static bool is_pattern(int id) { return id == P_BANK || id == P_NUMBER; }
 static double lo_of(int id) { return id == P_MTUNE ? 400 : 0; }
 static double hi_of(int id) {
    if (id >= P_LFO && id < P_LEVEL && lfo_size[(id - P_LFO) % 8]) return lfo_size[(id - P_LFO) % 8] - 1;
    if (is_assign(id)) return (int[]){8, 7, 127}[(id - P_ASSIGN) % 3];   /* PAGE, DEST, ADD + 64 */
-   if (id == P_PATTERN) return UI_PATTERNS - 1;
+   if (is_pattern(id)) return id == P_BANK ? UI_PATTERNS / 16 - 1 : 15;
    return id == P_MTUNE ? 499.9 : id == P_BEND ? 7 : is_switch(id) ? 1 : 127;
 }
 /* an LFO parameter's value as the kit byte the OS reads */
@@ -680,8 +681,10 @@ static void seq_step(Plugin *s, int step) {
    s->seq_step = step;
    atomic_store_explicit(&s->ui.step, step, memory_order_relaxed);
 }
-/* The pattern PATTERN asks for, with its modulation. */
-static int pat_wanted(const Plugin *s) { return (int)lrint(clamp(value(s, P_PATTERN) + s->mod[P_PATTERN], 0, UI_PATTERNS - 1)); }
+/* The pattern BANK and NUMBER ask for, each with its modulation. */
+static int pat_wanted(const Plugin *s) {
+   return 16 * (int)lrint(clamp(value(s, P_BANK) + s->mod[P_BANK], 0, hi_of(P_BANK))) + (int)lrint(clamp(value(s, P_NUMBER) + s->mod[P_NUMBER], 0, hi_of(P_NUMBER)));
+}
 /* What the editor shows: the pattern playing and the one waiting. */
 static void pat_publish(Plugin *s) {
    atomic_store_explicit(&s->ui.cur, (uint8_t)s->seq.pat, memory_order_relaxed);
@@ -691,8 +694,8 @@ static void pat_play(Plugin *s, int k) {
    s->seq.pat = s->seq.next = k;
    pat_publish(s);
 }
-/* PATTERN moved (0x233cf8): stopped, the pattern changes now; playing, at the end of the one playing, as on the unit,
- * or with PATTERN AT ONCE now, placed as a jump places it. Asking for the one playing again takes a waiting change back. */
+/* BANK or NUMBER moved (0x233cf8): stopped, the pattern changes now; playing, at the end of the one playing, as on the unit,
+ * or with PATTERN CHANGE at NOW now, placed as a jump places it. Asking for the one playing again takes a waiting change back. */
 static void seq_pattern(Plugin *s) {
    const int want = pat_wanted(s);
    if (s->seq_clock != SEQ_STOPPED && value(s, P_PAT_NOW) < 0.5) { s->seq.next = want; pat_publish(s); return; }
@@ -737,8 +740,8 @@ static void seq_ahead(Plugin *s, const clap_input_events_t *ev, uint32_t from, u
       const clap_event_header_t *h = ev->get(ev, i);
       if (!h || h->time > until) return;
       if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && ((h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t)
-            && ((const clap_event_param_value_t *)h)->param_id == P_PATTERN) || (h->type == CLAP_EVENT_PARAM_MOD
-            && h->size >= sizeof(clap_event_param_mod_t) && ((const clap_event_param_mod_t *)h)->param_id == P_PATTERN)))
+            && is_pattern((int)((const clap_event_param_value_t *)h)->param_id)) || (h->type == CLAP_EVENT_PARAM_MOD
+            && h->size >= sizeof(clap_event_param_mod_t) && is_pattern((int)((const clap_event_param_mod_t *)h)->param_id))))
          event(s, h);
    }
 }
@@ -869,15 +872,15 @@ static void event(Plugin *s, const clap_event_header_t *h) {
          if (id < MT_LOCKS && x != was) atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);   /* a new value replaces a sounding lock, as a knob does on the unit */
          set_value(s, id, x);
          text_follows(s, id, was, x);
-         if (id == P_PATTERN || id == P_PAT_NOW) seq_pattern(s);
+         if (id >= P_BANK) seq_pattern(s);
       }
    } else if (h->type == CLAP_EVENT_PARAM_MOD && h->size >= sizeof(clap_event_param_mod_t)) {
       const clap_event_param_mod_t *e = (const void *)h;
-      if ((e->param_id <= P_LEVEL || e->param_id == P_PATTERN) && e->note_id == -1 && e->port_index == -1 && e->channel == -1 && e->key == -1 && isfinite(e->amount))
+      if ((e->param_id <= P_LEVEL || is_pattern((int)e->param_id)) && e->note_id == -1 && e->port_index == -1 && e->channel == -1 && e->key == -1 && isfinite(e->amount))
       {
          s->mod[e->param_id] = clamp(e->amount, -127, 127);
          atomic_store_explicit(&s->ui.mod[e->param_id], (float)s->mod[e->param_id], memory_order_relaxed);
-         if (e->param_id == P_PATTERN) seq_pattern(s);
+         if (is_pattern((int)e->param_id)) seq_pattern(s);
       }
    } else if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
       const clap_event_note_t *e = (const void *)h;
@@ -1032,7 +1035,7 @@ static void param_name(int m, int id, char *out, size_t cap) {
    else if (id < P_LFO) snprintf(out, cap, "%s %s", page_name[id / 8], knob_label[id / 8 - 1][id % 8]);
    else if (id < P_LEVEL) snprintf(out, cap, "LFO%d %s", (id - P_LFO) / 8 + 1, lfo_label[(id - P_LFO) % 8]);
    else if (id < P_ASSIGN) snprintf(out, cap, "%s", track_label[id - P_LEVEL]);
-   else if (id >= P_PATTERN) snprintf(out, cap, "%s", id == P_PATTERN ? "PATTERN" : "PATTERN AT ONCE");
+   else if (id >= P_BANK) snprintf(out, cap, "%s", id == P_BANK ? "PATTERN BANK" : id == P_NUMBER ? "PATTERN NUMBER" : "PATTERN CHANGE");
    else snprintf(out, cap, "%s %d %s", id - P_ASSIGN < 6 ? "VEL" : "KEY", (id - P_ASSIGN) / 3 % 2 + 1, assign_field[(id - P_ASSIGN) % 3]);
 }
 
@@ -1043,12 +1046,12 @@ static bool params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t *p
    memset(pi, 0, sizeof *pi);
    pi->id = i;
    pi->flags = hidden(s->machine, (int)i) ? CLAP_PARAM_IS_HIDDEN
-             : CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (i <= P_LEVEL || i == P_PATTERN ? CLAP_PARAM_IS_MODULATABLE : 0)
+             : CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (i <= P_LEVEL || is_pattern((int)i) ? CLAP_PARAM_IS_MODULATABLE : 0)
                | (stepped((int)i) ? CLAP_PARAM_IS_STEPPED : 0);
    param_name(s->machine, (int)i, pi->name, sizeof pi->name);
    if (i < P_LFO) snprintf(pi->module, sizeof pi->module, "%s", page_name[i / 8]);
    else if (i < P_LEVEL) snprintf(pi->module, sizeof pi->module, "LFO%d", (int)(i - P_LFO) / 8 + 1);
-   else snprintf(pi->module, sizeof pi->module, i < P_ASSIGN ? "TRACK" : i < P_PATTERN ? "ASSIGN" : "PATTERN");
+   else snprintf(pi->module, sizeof pi->module, i < P_ASSIGN ? "TRACK" : i < P_BANK ? "ASSIGN" : "PATTERN");
    pi->min_value = lo_of((int)i);
    pi->max_value = hi_of((int)i);
    pi->default_value = def_of(s->machine, (int)i);
@@ -1125,7 +1128,6 @@ static int parse_number(const char *text, double *x) {
 }
 /* a signed number, without the sign when it reads as zero ("0.0", not "+0.0" or "-0.0") */
 /* A01 to H16: eight banks of sixteen. */
-static void pattern_text(char *out, uint32_t cap, int k) { snprintf(out, cap, "%c%02d", 'A' + k / 16, k % 16 + 1); }
 static void signed_text(char *out, uint32_t cap, const char *fmt, double x) {
    snprintf(out, cap, fmt, x);
    if ((out[0] == '+' || out[0] == '-') && out[1] && strspn(out + 1, "0.") == strlen(out + 1)) memmove(out, out + 1, strlen(out));
@@ -1282,7 +1284,9 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
       default: snprintf(out, cap, "%d", k); break;
       }
    } else if (is_assign(id)) signed_text(out, cap, "%+.0f", (double)(lrint(clamp(v, 0, 127)) - 64));   /* ADD */
-   else if (id == P_PATTERN) pattern_text(out, cap, (int)lrint(clamp(v, 0, UI_PATTERNS - 1)));
+   else if (id == P_BANK) snprintf(out, cap, "%c", 'A' + (int)lrint(clamp(v, 0, hi_of(id))));
+   else if (id == P_NUMBER) snprintf(out, cap, "%d", (int)lrint(clamp(v, 0, hi_of(id))) + 1);
+   else if (id == P_PAT_NOW) snprintf(out, cap, "%s", v >= 0.5 ? "NOW" : "AT END");
    else if (is_switch(id)) snprintf(out, cap, "%s", v >= 0.5 ? "ON" : "OFF");
    else if (is_ens_pitch(m, id)) {   /* unison mutes the oscillator; the just intervals show their cents and ratio */
       const int st = ens_step(v);
@@ -1313,13 +1317,22 @@ static int match(const char *text, const char *const *names, int n) {
    return -1;
 }
 static bool value_of(const Plugin *s, int id, const char *text, double by, double *v) {
-   if (id == P_PATTERN) {   /* "A01" to "H16", "a1" too */
+   if (id == P_BANK) {   /* "A" to "H", "c" too */
       const int bank = toupper((unsigned char)text[0]) - 'A';
-      char *end = NULL;
-      const long n = bank >= 0 && bank < 8 && isdigit((unsigned char)text[1]) ? strtol(text + 1, &end, 10) : 0;
-      if (n < 1 || n > 16 || *end) return false;
-      *v = 16 * bank + n - 1;
+      if (bank < 0 || bank > hi_of(id) || text[1]) return false;
+      *v = bank;
       return true;
+   }
+   if (id == P_NUMBER) {   /* "1" to "16", "05" too */
+      char *end = NULL;
+      const long n = isdigit((unsigned char)text[0]) ? strtol(text, &end, 10) : 0;
+      if (n < 1 || n > 16 || *end) return false;
+      *v = n - 1;
+      return true;
+   }
+   if (id == P_PAT_NOW) {
+      if (!strcasecmp(text, "at end") || !strcasecmp(text, "end")) { *v = 0; return true; }
+      if (!strcasecmp(text, "now")) { *v = 1; return true; }
    }
    if (list_field(id) >= 0) {
       const char *const *list[8] = {lfo_page, NULL, lfo_trig, lfo_wave, lfo_mult, NULL, NULL, NULL};
@@ -1437,10 +1450,11 @@ static const clap_plugin_params_t params = {params_count, params_info, params_ge
 #define PAT_BYTES (10 + MT_STEPS * MT_LOCKS)
 #define STATE_16(n) (8 + 8 * (n) + 2 + 16 * MT_LOCKS)
 #define STATE_64(n) (8 + 8 * (n) + PAT_BYTES)
-#define STATE_V6 (STATE_64(P_PATTERN) + 2)
+#define STATE_V6 (STATE_64(P_BANK) + 2)
 #define STATE_V8 (STATE_V6 + 1)
-#define STATE_V9 (8 + 8 * NPARAM + 4)
-#define STATE_MAX (STATE_V9 + UI_PATTERNS * (1 + PAT_BYTES))
+#define STATE_V9 (8 + 8 * (P_PAT_NOW + 1) + 4)   /* PATTERN (A01-H16) and AT ONCE as parameters 78 and 79 */
+#define STATE_V10 (8 + 8 * NPARAM + 4)
+#define STATE_MAX (STATE_V10 + UI_PATTERNS * (1 + PAT_BYTES))
 /* The editor's size closest to this width: its own aspect, 0.5x to 2x. */
 static void gui_fit(double width, uint32_t *w, uint32_t *h) {
    *w = (uint32_t)lround(clamp(width, MT_GUI_W * 0.5, MT_GUI_W * 2.0));
@@ -1498,18 +1512,19 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
    const Plugin *s = p->plugin_data;
    uint8_t buf[STATE_V8] = {0};
    const bool zero = MT_FX(s->machine) && !atomic_load_explicit(&s->start_note, memory_order_relaxed), off = s->keys_off && context != CLAP_STATE_CONTEXT_FOR_PRESET;
-   bool many = value(s, P_PATTERN) != def_of(s->machine, P_PATTERN) || value(s, P_PAT_NOW) != def_of(s->machine, P_PAT_NOW);
+   bool many = false;
+   for (int i = P_BANK; i < NPARAM; ++i) many |= value(s, i) != def_of(s->machine, i);
    for (int k = 1; k < UI_PATTERNS && !many; ++k) many = pat_has(&s->ui.pat[k]);
-   const int count = many ? NPARAM : P_PATTERN;
+   const int count = many ? NPARAM : P_BANK;
    memcpy(buf, machines[s->machine].magic, 4);
-   buf[7] = many ? 9 : off ? 8 : zero ? 7 : 6;
+   buf[7] = many ? 10 : off ? 8 : zero ? 7 : 6;
    for (int i = 0; i < count; ++i)
       for (int b = 0; b < 8; ++b) buf[8 + 8 * i + b] = (uint8_t)(to_bits(value(s, i)) >> (8 * b));
    for (int k = 0; k < 2 && s->ui.pin >= 0 && !s->ui.pin_steps; ++k) {   /* where a pin only hovers, what it was is saved */
       const int id = P_LFO + 8 * s->ui.pin + k;
       for (int b = 0; b < 8; ++b) buf[8 + 8 * id + b] = (uint8_t)(to_bits(s->ui.pin_kit[k]) >> (8 * b));
    }
-   uint8_t *tail = buf + (many ? STATE_V9 - 4 : STATE_V6 - 2);
+   uint8_t *tail = buf + (many ? STATE_V10 - 4 : STATE_V6 - 2);
    if (s->gui_w && context != CLAP_STATE_CONTEXT_FOR_PRESET) {
       uint32_t w, h;
       gui_fit(s->gui_w, &w, &h);
@@ -1527,7 +1542,7 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
    for (int k = 0; k < UI_PATTERNS; ++k)
       if (pat_has(&s->ui.pat[k])) list[n++] = (uint8_t)k;
    tail[3] = (uint8_t)n;
-   if (!put(st, buf, STATE_V9)) return false;
+   if (!put(st, buf, STATE_V10)) return false;
    for (int j = 0; j < n; ++j) {
       uint8_t one[1 + PAT_BYTES];
       one[0] = list[j];
@@ -1554,13 +1569,14 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
 static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context) {
    if (got < 8 || memcmp(buf, machines[s->machine].magic, 4) || buf[4] || buf[5] || buf[6]) return false;
    const int version = buf[7];
-   if (version < 1 || version > 9 || (version == 7 && !MT_FX(s->machine))) return false;
-   const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : version < 9 ? P_PATTERN : NPARAM;
-   const int n = version == 9 && got >= STATE_V9 ? buf[STATE_V9 - 1] : 0;
+   if (version < 1 || version > 10 || (version == 7 && !MT_FX(s->machine))) return false;
+   const int count = version == 1 ? 61 : version == 2 ? 65 : version < 5 ? P_ASSIGN : version < 9 ? P_BANK : version == 9 ? P_PAT_NOW + 1 : NPARAM;
+   const uint64_t top = version == 9 ? STATE_V9 : STATE_V10;   /* where the pattern list starts */
+   const int n = version >= 9 && got >= top ? buf[top - 1] : 0;
    const uint64_t size = version == 1 ? STATE_V1 : version < 4 ? STATE_16(count) : version < 6 ? STATE_64(count) : version < 8 ? STATE_V6
-                       : version == 8 ? STATE_V8 : STATE_V9 + (uint64_t)n * (1 + PAT_BYTES);
+                       : version == 8 ? STATE_V8 : top + (uint64_t)n * (1 + PAT_BYTES);
    if (got != size || n > UI_PATTERNS) return false;
-   const int flags = version == 8 ? buf[STATE_V6] : version == 9 ? buf[STATE_V9 - 2] : 0;
+   const int flags = version == 8 ? buf[STATE_V6] : version >= 9 ? buf[top - 2] : 0;
    if (flags & ~3 || (flags & 2 && !MT_FX(s->machine))) return false;
    double v[NPARAM];
    for (int i = 0; i < NPARAM; ++i) {
@@ -1568,17 +1584,22 @@ static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t con
       uint64_t u = 0;
       for (int b = 0; b < 8; ++b) u |= (uint64_t)buf[8 + 8 * i + b] << (8 * b);
       v[i] = bits_to(u);
-      if (!isfinite(v[i]) || v[i] < lo_of(i) || v[i] > hi_of(i)) return false;
+      if (!isfinite(v[i]) || v[i] < lo_of(i) || v[i] > (version == 9 && i == P_BANK ? UI_PATTERNS - 1 : hi_of(i))) return false;
+   }
+   if (version == 9) {   /* its PATTERN, A01-H16, is the bank and the number now */
+      const int k = (int)lrint(v[P_BANK]);
+      v[P_BANK] = k / 16;
+      v[P_NUMBER] = k % 16;
    }
    /* the patterns: one before version 9, of 16 steps before version 4, at length 16 and 1X */
-   const uint8_t *one = version >= 2 && version < 9 ? buf + 8 + 8 * count : NULL, *list = buf + STATE_V9;
+   const uint8_t *one = version >= 2 && version < 9 ? buf + 8 + 8 * count : NULL, *list = buf + top;
    const int steps = version >= 4 ? MT_STEPS : 16, head = version >= 4 ? 10 : 2;
    if (one && !pat_valid(one, steps, head, version >= 4)) return false;
    for (int j = 0; j < n; ++j) {
       const uint8_t *b = list + j * (1 + PAT_BYTES);
       if (b[0] >= UI_PATTERNS || (j && b[0] <= b[-1 - PAT_BYTES]) || !pat_valid(b + 1, MT_STEPS, 10, true)) return false;
    }
-   const int width = version >= 6 ? (version == 9 ? buf[STATE_V9 - 4] | buf[STATE_V9 - 3] << 8 : buf[STATE_V6 - 2] | buf[STATE_V6 - 1] << 8) : 0;
+   const int width = version >= 6 ? (version >= 9 ? buf[top - 4] | buf[top - 3] << 8 : buf[STATE_V6 - 2] | buf[STATE_V6 - 1] << 8) : 0;
    if (!s->gui_opened && context != CLAP_STATE_CONTEXT_FOR_PRESET) {   /* once opened, undo does not move the window */
       s->gui_w = (uint32_t)width;
       s->gui_h = 0;
@@ -1593,8 +1614,9 @@ static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t con
       else if (k == 0 && one) pat_load(&s->ui.pat[0], one, steps, head, version >= 4);
       else pat_clear(&s->ui.pat[k]);
    }
-   atomic_store_explicit(&s->ui.cur, (uint8_t)lrint(v[P_PATTERN]), memory_order_relaxed);
-   atomic_store_explicit(&s->ui.next, (uint8_t)lrint(v[P_PATTERN]), memory_order_relaxed);
+   const int k = 16 * (int)lrint(v[P_BANK]) + (int)lrint(v[P_NUMBER]);
+   atomic_store_explicit(&s->ui.cur, (uint8_t)k, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.next, (uint8_t)k, memory_order_relaxed);
    atomic_store_explicit(&s->pattern_loaded, true, memory_order_relaxed);
    atomic_store_explicit(&s->ui.rec, false, memory_order_relaxed);   /* what it recorded is not in this pattern */
    atomic_store_explicit(&s->rec_edited, false, memory_order_relaxed);
@@ -1620,7 +1642,7 @@ static bool remote_get(const clap_plugin_t *p, uint32_t i, clap_remote_controls_
    snprintf(page->page_name, sizeof page->page_name, "%s", names[i]);
    page->page_id = i;
    for (int k = 0; k < CLAP_REMOTE_CONTROLS_COUNT; ++k)
-      page->param_ids[k] = i == 7 ? (clap_id)(k < 6 ? P_LEVEL + k : P_PATTERN + k - 6)
+      page->param_ids[k] = i == 7 ? (clap_id)(k < 6 ? P_LEVEL + k : k == 6 ? P_BANK : P_NUMBER)
                          : i == 0 && hidden(s->machine, k) ? CLAP_INVALID_ID : (clap_id)(8 * i + k);
    return true;
 }
