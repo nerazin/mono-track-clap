@@ -7,12 +7,14 @@
  * lies between tracks: NEIBOR, the mix buses, AB=MIX and 6xMONO.
  *
  * Parameter ids: track t's parameter i is t x 256 + i; SUPER's own start at
- * 6 x 256. Notes go by MIDI channel, 1-6. The editor is the one of the track
- * EDIT TRACK names. SPDX-License-Identifier: GPL-3.0-only */
+ * 6 x 256. Notes go by MIDI channel, 1-6, and on the auto track channel to the
+ * track shown. The editor is the one of the track EDIT TRACK names.
+ * SPDX-License-Identifier: GPL-3.0-only */
 
 enum { SU_TRACKS = 2 * MK_TRACKS, SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
 enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
-       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_PARAMS };
+       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO, SU_PARAMS };
+enum { SU_PARAMS_V1 = SU_AUTO };   /* 0.24.0 had no AUTO TRACK CH */
 static const char *const su_input[7] = {"NEIBOR", "INP A", "INP B", "INP A+B", "BUS AB", "BUS CD", "BUS EF"};
 static const char *const su_routing[3] = {"NORMAL", "AB=MIX", "6xMONO"};
 static const char *const su_per[SU_PER] = {"MACHINE", "OUT AB", "OUT CD", "OUT EF", "INPUT"};
@@ -34,6 +36,7 @@ typedef struct {
    uint32_t latency, blocks;
    int pos;
    MonoSix six;
+   uint8_t auto_at[128];              /* the track + 1 that took each key's note-on from the auto track channel, for its note-off */
    int32_t adc[MK_BUS], ext[2][MT_FRAMES], ext_last[2];   /* the input block being collected; RINGMOD's EXT, one sample behind */
    double out[3][2][MT_FRAMES];
    Resampler up, down[3];
@@ -44,9 +47,9 @@ void (*mt_super_hook)(const int32_t words[SU_TRACKS][MT_WORDS], const int32_t *a
 #endif
 
 static double su_value(const Super *u, int k) { return bits_to(atomic_load_explicit(&u->value[k], memory_order_relaxed)); }
-static double su_hi(int k) { return k == SU_ROUTING ? 2 : k == SU_EDIT ? SU_TRACKS - 1 : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
+static double su_hi(int k) { return k == SU_AUTO ? 16 : k == SU_ROUTING ? 2 : k == SU_EDIT ? SU_TRACKS - 1 : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
 static double su_def(int k) {
-   if (k >= SU_ROUTING) return 0;
+   if (k >= SU_ROUTING) return k == SU_AUTO;   /* channel 1: what a host sends unless told otherwise */
    return k % SU_PER == SU_MACHINE ? su_first[k / SU_PER] : k % SU_PER == SU_OUT_AB ? 1 : k % SU_PER == SU_INPUT ? 3 : 0;
 }
 
@@ -167,6 +170,7 @@ static void su_reset(Super *u) {
    m6_reset(&u->six, at);
    u->blocks = 0;
    u->pos = 0;
+   memset(u->auto_at, 0, sizeof u->auto_at);
    memset(u->adc, 0, sizeof u->adc);
    memset(u->ext, 0, sizeof u->ext);
    memset(u->ext_last, 0, sizeof u->ext_last);
@@ -237,13 +241,29 @@ static void su_event(Super *u, const clap_event_header_t *h) {
       event(u->track[id / SU_STRIDE], &e.value.header);
       return;
    }
-   int channel;
-   if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t))
-      channel = ((const clap_event_note_t *)(const void *)h)->channel;
-   else if (h->type == CLAP_EVENT_MIDI && h->size >= sizeof(clap_event_midi_t)) channel = ((const clap_event_midi_t *)(const void *)h)->data[0] & 0x0f;
-   else return;
+   int channel, key = -1;   /* key: a note's, on or off */
+   bool on = false;
+   if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
+      const clap_event_note_t *e = (const void *)h;
+      channel = e->channel;
+      key = e->key;
+      on = h->type == CLAP_EVENT_NOTE_ON;
+   } else if (h->type == CLAP_EVENT_MIDI && h->size >= sizeof(clap_event_midi_t)) {
+      const clap_event_midi_t *e = (const void *)h;
+      channel = e->data[0] & 0x0f;
+      if ((e->data[0] & 0xe0) == 0x80) { key = e->data[1] & 0x7f; on = (e->data[0] & 0xf0) == 0x90 && e->data[2] > 0; }
+   } else return;
    if (channel < 0) channel = 0;
-   if (channel < SU_TRACKS) event(u->track[channel], h);
+   /* The unit's AUTO TRACK CH: its notes play the track selected, here the one shown. It comes before a track's own channel,
+    * and a note-off goes where its note-on went, whatever is shown by then. */
+   if (channel == (int)lrint(su_value(u, SU_AUTO)) - 1) {
+      int t = (int)lrint(su_value(u, SU_EDIT));
+      if (key >= 0 && key < 128) {
+         if (on) u->auto_at[key] = (uint8_t)(t + 1);
+         else if (u->auto_at[key]) { t = u->auto_at[key] - 1; u->auto_at[key] = 0; }
+      }
+      event(u->track[t], h);
+   } else if (channel < SU_TRACKS) event(u->track[channel], h);
 }
 
 static clap_process_status su_process(const clap_plugin_t *p, const clap_process_t *pr) {
@@ -332,7 +352,7 @@ static bool su_params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t
    /* all automatable, MACHINE and EDIT TRACK too: Bitwig lists no parameter that is not, and they have no other control yet */
    pi->flags = CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (su_hi(k) > 1 ? CLAP_PARAM_IS_ENUM : 0);
    if (k >= SU_ROUTING) {
-      snprintf(pi->name, sizeof pi->name, "%s", k == SU_ROUTING ? "ROUTING" : "EDIT TRACK");
+      snprintf(pi->name, sizeof pi->name, "%s", k == SU_ROUTING ? "ROUTING" : k == SU_EDIT ? "EDIT TRACK" : "AUTO TRACK CH");
       snprintf(pi->module, sizeof pi->module, "SUPER");
    } else {
       snprintf(pi->name, sizeof pi->name, "%d %s", k / SU_PER + 1, su_per[f]);
@@ -352,7 +372,9 @@ static bool su_params_get(const clap_plugin_t *p, clap_id id, double *v) {
 }
 static const char *su_name(int k, int v) {
    if (k == SU_ROUTING) return su_routing[v];
-   if (k == SU_EDIT) return (const char *const[]){"1", "2", "3", "4", "5", "6"}[v];
+   static const char *const number[17] = {"OFF", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
+   if (k == SU_AUTO) return number[v];
+   if (k == SU_EDIT) return number[v + 1];
    return k % SU_PER == SU_MACHINE ? machines[v].name + strlen("Mono Track ") : k % SU_PER == SU_INPUT ? su_input[v] : v ? "ON" : "OFF";
 }
 static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char *out, uint32_t cap) {
@@ -390,7 +412,8 @@ static void su_params_flush(const clap_plugin_t *p, const clap_input_events_t *i
 }
 static const clap_plugin_params_t su_params = {su_params_count, su_params_info, su_params_get, su_params_to_text, su_params_from_text, su_params_flush};
 
-/* ---- state: "MTSU", version 1, SUPER's own parameters, then each track's state behind its length ------------- */
+/* ---- state: "MTSU", a version, SUPER's own parameters, then each track's state behind its length. Version 1 (0.24.0) has
+ * no AUTO TRACK CH and loads with it off, as it played; version 2 has it. ------------- */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
 static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) {
@@ -404,7 +427,7 @@ static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) 
 #define SU_HEAD (8 + 8 * SU_PARAMS)
 static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Super *u = p->plugin_data;
-   uint8_t head[SU_HEAD] = {'M', 'T', 'S', 'U', 0, 0, 0, 1}, *buf = malloc(4 + STATE_MAX);
+   uint8_t head[SU_HEAD] = {'M', 'T', 'S', 'U', 0, 0, 0, 2}, *buf = malloc(4 + STATE_MAX);
    for (int k = 0; k < SU_PARAMS; ++k)
       for (int b = 0; b < 8; ++b) head[8 + 8 * k + b] = (uint8_t)(to_bits(su_value(u, k)) >> (8 * b));
    bool ok = buf && put(st, head, sizeof head);
@@ -431,10 +454,12 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       if (n == 0) break;
       got += (uint64_t)n;
    }
-   bool ok = buf && got >= SU_HEAD && got <= cap && !memcmp(buf, "MTSU\0\0\0\1", 8);
-   uint64_t at = SU_HEAD, size[SU_TRACKS];
-   double own[SU_PARAMS];
-   for (int k = 0; k < SU_PARAMS && ok; ++k) {
+   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : SU_PARAMS;
+   const uint64_t head = 8 + 8 * (uint64_t)count;
+   bool ok = buf && got >= head && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && (buf[7] == 1 || buf[7] == 2);
+   uint64_t at = head, size[SU_TRACKS];
+   double own[SU_PARAMS] = {0};   /* what an older state lacks is off */
+   for (int k = 0; k < count && ok; ++k) {
       uint64_t bits = 0;
       for (int b = 0; b < 8; ++b) bits |= (uint64_t)buf[8 + 8 * k + b] << (8 * b);
       own[k] = bits_to(bits);
@@ -450,7 +475,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
    }
    ok = ok && at == got;
    if (ok) {   /* from here on something is taken: a track's state that does not hold leaves the others loaded */
-      at = SU_HEAD;
+      at = head;
       for (int k = 0; k < SU_PARAMS; ++k) atomic_store_explicit(&u->value[k], to_bits(own[k]), memory_order_relaxed);
       for (int t = 0; t < SU_TRACKS; ++t) {
          set_machine(u->track[t], (int)lrint(own[SU_PER * t + SU_MACHINE]));

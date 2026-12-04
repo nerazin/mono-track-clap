@@ -103,6 +103,12 @@ adds what only the unit's two DSPs do together:
   machine's name at the top left is a button: a click lists the fifteen, a click on one takes it, Up, Down and
   Return work as in the LFOs' lists, and a click elsewhere or Esc closes it.
 - **Notes** reach the track of their MIDI channel, 1 to 6. Other channels play nothing.
+- **AUTO TRACK CH** (OFF, 1 to 16): the unit's auto track channel. Notes on it play the track shown (the lit TRACK
+  button), whichever track has that channel as its own; a note's release goes to the track that got the note, even
+  when another is shown by then. It is 1 unless set, where the unit has 9, because a host sends channel 1 unless
+  told otherwise: what you play goes to the track you see, and a held step in its editor takes the key as its note.
+  With it at 1, track 1 is played by channel only while it is the one shown; set it to 9 or OFF to play track 1 on
+  channel 1 at all times, as on the unit. A project saved by 0.24.0 loads with it OFF, as it played.
 - **TRACK 1 to 6**, in the editor where a single track has POLY: the track the window shows, the lit one. A click
   on another brings that track's editor in its place, at the same size. It is the EDIT TRACK parameter in the host.
   What an editor holds only while it is open (latched trigs, a setup window, the LFO tab, KEYBOARD CAPTURE's state)
@@ -804,7 +810,7 @@ Not verified for SUPER:
 - **A machine change while it sounds.** What the unit resets then is not traced; SUPER starts the track anew.
 - **RINGMOD's EXT in SUPER** takes the plug-in's input one sample late, as the single plug-in's sidechain does.
 - **The fade at a kit change** is not built; SUPER has no kits.
-- In a host it was tried by hand in Bitwig only.
+- In a host it was tried by hand in Bitwig only. AUTO TRACK CH (0.25.0) was not tried in a host.
 
 **Not verified:**
 

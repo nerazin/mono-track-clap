@@ -4,12 +4,15 @@
  *  - sixteen plug-ins; SUPER's parameters (six tracks' and its own) with unique ids, the track in each name; its own
  *    all automatable, which is what Bitwig lists; no remote page holds a hidden one
  *  - a note plays the track of its channel, 1-6, and no other channel plays
+ *  - the auto track channel, 1 unless set: its notes play the track shown, before that channel's own track; off, they
+ *    do not; a note-off goes to the track its note-on went to, whatever is shown by then
  *  - OUT AB/CD/EF put a track on those outputs; 6xMONO puts track n alone on output n
  *  - NEIBOR: an FX machine on track 2 hears track 1; on track 4 it does not hear track 3 (another DSP)
  *  - INP A+B: an FX machine passes the plug-in's input with no note
  *  - MACHINE renames a track's SYN knobs, sets them to the machine's defaults and tells the host
  *  - a parameter event reaches its own track only, and reads back
- *  - state: round trip to the same bytes and the same sound; a cut, a wrong and a single track's state refused
+ *  - state: round trip to the same bytes and the same sound; a cut, a wrong and a single track's state refused;
+ *    0.24.0's, with no auto track channel, loads with it off
  *  - 48 kHz: it sounds, and reports the resampler's latency
  *  - its own parameters' texts round trip */
 #include <clap/clap.h>
@@ -20,7 +23,7 @@
 #include <string.h>
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
-enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, OWNED,
+enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO, OWNED,
        AMP_DEC = 10, AMP_REL = 11, LEVEL = 56, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -103,6 +106,25 @@ static void render(const clap_plugin_t *p, int channel, int key, int noise) {
    for (int c = 0; c < 6; ++c)
       for (int i = 0; i < FRAMES; ++i) CHECK(isfinite(out[c][i]) && fabsf(out[c][i]) <= 1.0f, "output %c at %d", 'A' + c, i);
 }
+static void note_off(const clap_plugin_t *p, int channel, int key) {
+   static float l[64], r[64];
+   float *o[2] = {l, r};
+   clap_audio_buffer_t ob[3];
+   memset(ob, 0, sizeof ob);
+   for (int b = 0; b < 3; ++b) { ob[b].data32 = o; ob[b].channel_count = 2; }
+   Events ev = {{NULL, ev_size, ev_get}, {{{0}}}, 0};
+   ev.api.ctx = &ev;
+   ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, 0}, -1, 0, (int16_t)channel, (int16_t)key, 0};
+   clap_process_t pr;
+   memset(&pr, 0, sizeof pr);
+   pr.frames_count = 64;
+   pr.steady_time = -1;
+   pr.audio_outputs = ob;
+   pr.audio_outputs_count = 3;
+   pr.in_events = &ev.api;
+   CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+}
+static double tail(int c) { double s = 0; for (int i = FRAMES - 2000; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / 2000); }
 static double rms(int c) { double s = 0; for (int i = 0; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / FRAMES); }
 /* which of the six outputs carry sound, a bit each */
 static int loud(void) { int m = 0; for (int c = 0; c < 6; ++c) m |= (rms(c) > 1e-4) << c; return m; }
@@ -187,6 +209,43 @@ int main(int argc, char **argv) {
          done(p);
       }
    }
+   {  /* the auto track channel; 6xMONO, so output n is track n */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + EDIT, 3);
+      CHECK(get(p, OWN + AUTO) == 1, "the auto track channel is %g", get(p, OWN + AUTO));
+      render(p, 0, 60, 0);
+      CHECK(loud() == 1 << 3, "channel 1 with track 4 shown: outputs %x", loud());
+      p->reset(p);
+      render(p, 1, 60, 0);
+      CHECK(loud() == 1 << 1, "channel 2 is track 2 still: outputs %x", loud());
+      set(p, OWN + AUTO, 0);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 1, "off, channel 1 is track 1: outputs %x", loud());
+      set(p, OWN + AUTO, 9);
+      p->reset(p);
+      render(p, 8, 60, 0);
+      CHECK(loud() == 1 << 3, "the unit's channel 9: outputs %x", loud());
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 1, "and channel 1 is track 1 then: outputs %x", loud());
+      /* a held note, another track shown, the key let go: the note ends where it began */
+      set(p, OWN + AUTO, 1);
+      set(p, OWN + EDIT, 2);
+      set(p, T(2, AMP_DEC), 127);
+      set(p, T(2, AMP_REL), 0);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 1 << 2 && tail(2) > 1e-3, "a held note on track 3: outputs %x, its end %g", loud(), tail(2));
+      set(p, OWN + EDIT, 4);
+      render(p, 0, -1, 0);
+      CHECK(tail(2) > 1e-3, "it holds while another track is shown: %g", tail(2));
+      note_off(p, 0, 60);
+      render(p, 0, -1, 0);
+      CHECK(tail(2) < 1e-5, "its note-off reached it: %g", tail(2));
+      done(p);
+   }
    {  /* NEIBOR: track 2 hears track 1; track 4 does not hear track 3 */
       for (int t = 1; t < 4; t += 2) {
          const clap_plugin_t *p = create(44100);
@@ -268,6 +327,19 @@ int main(int argc, char **argv) {
          is.ctx = &bad;
          CHECK(!state->load(q, &is), "bad state %d taken", k);
          free(bad.data);
+      }
+      {  /* 0.24.0's state: version 1, without the last of SUPER's own parameters, which is off then */
+         const uint64_t cut = 8 + 8 * (uint64_t)AUTO;
+         Buffer old = {malloc(a.size), a.size - 8, 0, a.size};
+         memcpy(old.data, a.data, cut);
+         memcpy(old.data + cut, a.data + cut + 8, a.size - cut - 8);
+         old.data[7] = 1;
+         is.ctx = &old;
+         CHECK(state->load(q, &is) && get(q, OWN + AUTO) == 0 && get(q, OWN + ROUTING) == 1, "0.24.0's state: auto track channel %g", get(q, OWN + AUTO));
+         free(old.data);
+         a.pos = 0;
+         is.ctx = &a;
+         CHECK(state->load(q, &is) && get(q, OWN + AUTO) == 1, "and this version's again");
       }
       Buffer still = {0};
       os.ctx = &still;
