@@ -111,8 +111,9 @@ adds what only the unit's two DSPs do together:
 - **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
   outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
 - **INPUT** (per track, read by an FX machine):
-  - **NEIBOR**: the track before. Tracks 1 and 4 are the first of their group and have none: they get the third
-    track of their own group, two or three blocks late.
+  - **NEIBOR**: the track before. Track 4 hears track 3, which the other DSP sends with its buses, as late as
+    those reach the outputs (32 samples after track 4 reaches track 5); before 0.26.1 it heard nothing. Track 1 is the
+    first of its DSP and gets that DSP's third track, track 3, two or three blocks late. Nothing hears track 6.
   - **INP A, INP B, INP A+B**: the plug-in's audio input.
   - **BUS AB, BUS CD, BUS EF**: that bus as it stands when the track runs. On tracks 1-3 that is the earlier tracks
     of the group; on 4-6 it is all of tracks 1-3 and the earlier ones of 4-6. A track that also goes out to the
@@ -821,15 +822,21 @@ the module ASSIGN, but on no remote-control page.
 | SUPER: three tracks on one DSP, any machines, with NEIBOR, the inputs, bus sums, inserts, AB=MIX and 6xMONO, from random block words | each of the firmware's two kernels in the emulator, with its own track loop and mix | 1.2 M blocks, 211 M words | 0 differ¹ |
 | The same with nothing zeroed in the firmware and the SRR knobs at rest | the same | 600,000 blocks | 0 differ |
 | SUPER's own code: six tracks with random knobs, LFOs, notes, bends, tempo, routing and input | both kernels, joined as below | 320,000 blocks, 30.7 M words | 0 differ¹ |
+| The same since 0.26.1, with the first DSP's aux buffer (track 3) passed to the second as the unit's DMA does, on runs with an effect on track 4 (the row above ran before, without it) | the same | 10 runs, 278,000 blocks, 26.7 M words | 0 differ¹ |
 
 ¹ With the SRR scratch words above set to 0 in the firmware too. In a group of three tracks those words are partly
 another track's, so after an SRR knob drop the unit's one block of SRR output can differ from SUPER's.
 
 Not verified for SUPER:
 
-- **The link between the two DSPs.** It is read from the firmware, not run: the emulator has one DSP. As read,
-  tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
-  unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off.
+- **The link between the two DSPs.** It is read from the firmware, not run: the lab's kernel harness has one DSP. As
+  read, tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
+  unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off. One
+  thing was read wrong until 0.26.1: beside its three buses the first DSP also sends its aux buffer, track 3's output,
+  which the second takes as track 4's NEIBOR input; earlier versions left track 4's NEIBOR silent. The fix is
+  Mono Extra 0.2.1's, checked there on the whole emulated unit (both DSPs, by key scripts): every pair of tracks hears or
+  not as on the unit, from the same sample relative to the others. Here it was checked by the two-kernel run above
+  with that buffer passed between the kernels, and by the tests.
 - **A machine change while it sounds.** What the unit resets then is not traced; SUPER starts the track anew.
 - **RINGMOD's EXT in SUPER** takes the plug-in's input one sample late, as the single plug-in's sidechain does.
 - **The fade at a kit change** is not built; SUPER has no kits.
@@ -837,7 +844,7 @@ Not verified for SUPER:
 
 **Not verified:**
 
-- Mono Track VO-6 (0.26.0) was not opened in a host.
+- Mono Track VO-6 (0.26.0) and SUPER's NEIBOR fix (0.26.1) were not opened in a host.
 - It has not been compared with a real Monomachine. It was tried by hand in
   Bitwig on macOS, including the editor's trigs, locks, keyboard and trackpad,
   and in no other host.
