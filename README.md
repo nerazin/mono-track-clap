@@ -844,7 +844,9 @@ Not verified for SUPER:
 
 **Not verified:**
 
-- Mono Track VO-6 (0.26.0) and SUPER's NEIBOR fix (0.26.1) were not opened in a host.
+- Mono Track VO-6 (0.26.0), SUPER's NEIBOR fix (0.26.1) and 0.26.2 were not opened in a host. 0.26.2: an LFO's PAGE or
+  MULT set to the value it has no longer makes the host read every parameter's text again (as a drag on them did at each
+  move, which stalled Bitwig's editor in Mono Extra).
 - It has not been compared with a real Monomachine. It was tried by hand in
   Bitwig on macOS, including the editor's trigs, locks, keyboard and trackpad,
   and in no other host.

@@ -90,7 +90,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.26.1"
+#define MT_VERSION "0.26.2"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -925,8 +925,8 @@ static void texts_changed(Plugin *s) {
 
 /* A parameter was set to x: another's text may come from it. */
 static void text_follows(Plugin *s, int id, double was, double x) {
+   if (x == was) return;   /* PAGE and MULT too: a rescan at each set, mostly no change, stalled Bitwig's editor (Mono Extra 0.4.3) */
    if (list_field(id) == L_PAGE || list_field(id) == L_MULT) texts_changed(s);
-   else if (x == was) return;
    else if (id == P_LPKEY || id == P_HPKEY) texts_changed(s);   /* WDTH's and BASE's: in Hz or to the note */
    else {
       bool due = list_field(id) == L_DEST || list_field(id) == L_WAVE;   /* DPTH's and ADD's on PTCH */

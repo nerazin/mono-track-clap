@@ -643,6 +643,14 @@ int main(int argc, char **argv) {
             CHECK(callbacks == 1, "MULT changed LFO%d's SPD text", l + 1);
             c->on_main_thread(c);
             CHECK(text_rescans == 1, "a rescan of the texts");
+            {   /* PAGE and MULT set to what they are change no text: no rescan (Bitwig stalled on one at each click) */
+               const clap_plugin_params_t *pc = c->get_extension(c, CLAP_EXT_PARAMS);
+               double page = -1;
+               CHECK(pc->get_value(c, LFO + 8 * l, &page), "LFO%d's PAGE", l + 1);
+               callbacks = 0;
+               set_params(c, (Set[]){{LFO + 8 * l, page}, {LFO + 8 * l + 4, 6}}, 2);
+               CHECK(!callbacks, "PAGE and MULT of LFO%d set to what they are: %d callbacks", l + 1, callbacks);
+            }
             CHECK(at_tempo(c, 150, 6, 8) == 1 && at_tempo(c, 150, 6, 8) == 0, "LFO%d reads in Hz", l + 1);
             CHECK(at_tempo(c, 60, 6, 8) == 1 && at_tempo(c, 50, 6, 8) == 0 && at_tempo(c, 150, 6, 8) == 1, "LFO%d leaves Hz and returns", l + 1);
             set_params(c, (Set[]){{LFO + 8 * l + 4, 0}}, 1);
